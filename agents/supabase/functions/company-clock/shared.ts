@@ -59,9 +59,9 @@ export async function secret(name: string): Promise<string | null> {
   return value;
 }
 
-// «قرار»: الأقوى الأول (اجتماعات وقرارات). «روتين»: نبدأ بالتاني ونسيب الأقوى للقرارات ولشات رئيس مجلس الإدارة.
+// «قرار»: الأقوى الأول (اجتماعات وقرارات). «روتين»: مابيلمسش الأقوى خالص، عشان الحد المجاني اليومي بتاعه يفضل للقرارات ولشات رئيس مجلس الإدارة.
 const BIG = "openai/gpt-oss-120b", QWEN = "qwen/qwen3.8-27b", SMALL = "openai/gpt-oss-20b";
-const CHAIN = { decide: [BIG, QWEN, SMALL], routine: [QWEN, BIG, SMALL] };
+const CHAIN = { decide: [BIG, QWEN, SMALL], routine: [QWEN, SMALL] };
 export interface Turn { role: "user" | "assistant"; content: string }
 export class ModelsBusy extends Error {}
 

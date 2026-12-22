@@ -376,7 +376,7 @@ async function writeDocument(ctx: Ctx, args: Json): Promise<Outcome> {
 export const TOOLS: Record<string, Tool> = {
   scan_city: { agent: "scout", needs: "osm_search", what: "يدوّر في مدينة على أماكن مالهاش موقع ويضيفها للقايمة", args: `city: ${Object.keys(CITIES).join("، ")}`, everyHours: 1.5, run: scanCity },
   review_leads: { agent: "qualifier", needs: "update_leads", what: "يراجع قايمة المحلات ويشيل اللي رقمه مش نافع أو متكرر", everyHours: 12, run: reviewLeads },
-  write_message: { agent: "writer", needs: "draft_message", what: "يكتب رسالة واتساب لمحل من القايمة ويراجعها ويجهّزها للإرسال", args: "lead_id (اختياري)", everyHours: 0.5, run: writeMessage },
+  write_message: { agent: "writer", needs: "draft_message", what: "يكتب رسالة واتساب لمحل من القايمة ويراجعها ويجهّزها للإرسال", args: "lead_id (اختياري)", everyHours: 1, run: writeMessage },
   pipeline: { agent: "outreach", needs: "read_leads", what: "يعدّ العملاء المحتملين في كل مرحلة ويطلب إرسال الجاهز", everyHours: 6, run: pipeline },
   customers: { agent: "support", needs: "view_bookings", what: "يشوف الحجوزات اللي محدش رد على أصحابها وينبّه عليها", everyHours: 4, run: customers },
   check_site: { agent: "uptime", needs: "web_check", what: "يدخل على كل صفحات الموقع ويقيس سرعتها ويتأكد إنها شغالة", everyHours: 2, run: checkSite },
