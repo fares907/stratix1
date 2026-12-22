@@ -67,8 +67,11 @@ export function leadsFrom(elements: unknown, city: string): Lead[] {
 export function badMessage(body: string, leadName: string): string | null {
   const text = body.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
   if (text.length < 80 || text.length > 700) return "طولها مش مناسب";
-  const first = leadName.split(/\s+/).find((w) => w.length > 2) ?? leadName;
-  if (!text.includes(first)) return "مش مكتوب فيها اسم المكان";
+  // أي كلمة مميزة من الاسم تكفي (من غير «دكتور» و«مطعم»)، والحروف الإنجليزي كبيرة أو صغيرة
+  const parts = leadName.toLowerCase().split(/[\s\-–/|()،,.]+/).filter((w) => w.length > 2);
+  const special = parts.filter((w) => !/^(dr|doctor|clinic|clinics|restaurant|cafe|دكتور|دكتوره|دكتورة|عيادة|عياده|عيادات|مطعم|مركز|كافيه|محل|شركة|مكتب|مستشفى)$/.test(w));
+  const names = special.length ? special : parts.length ? parts : [leadName.toLowerCase()];
+  if (!names.some((w) => text.toLowerCase().includes(w))) return "مش مكتوب فيها اسم المكان";
   if (/خصم|تخفيض|مجان|ضمان|أول مركز|نضمن/.test(text)) return "فيها وعد أو خصم مش مسموح بيه";
   if (/(خلال|في) \d+ (يوم|أيام|ساع)|أسبوع|بكر[ةه]/.test(text)) return "فيها ميعاد تسليم";
   const amounts = [...text.matchAll(/\d[\d,.]*/g)].map((m) => Number(m[0].replace(/[,.]/g, ""))).filter((n) => n >= 100);
@@ -76,6 +79,21 @@ export function badMessage(body: string, leadName: string): string | null {
   if (/https?:|www\.|\[|\]|\{/.test(text)) return "فيها لينك أو فراغ محتاج يتملي";
   if (/[\u4e00-\u9fff\u0400-\u04ff]/.test(text)) return "فيها حروف لغة تانية";
   return null;
+}
+
+/**
+ * الشغل اللي يتقال في الاجتماع. الفحص بيتقال آخر نتيجة ليه بس (مشكلة اتحلّت مابترجعش تتقال)،
+ * والإنجازات (محلات، رسايل، تعديلات) كلها. السجل جاي الأحدث الأول.
+ */
+const ACHIEVEMENTS = new Set(["scan_city", "write_message", "site_change", "write_document", "places"]);
+export function currentWork<T extends { agent_id: string; action: string; changed: boolean }>(log: T[], agentId: string, max = 4): T[] {
+  const seen = new Set<string>();
+  return log.filter((w) => {
+    if (w.agent_id !== agentId) return false;
+    const first = !seen.has(w.action);
+    seen.add(w.action);
+    return first || (w.changed && ACHIEVEMENTS.has(w.action));
+  }).slice(0, max);
 }
 
 export interface PageFinding { key: string; severity: "warn" | "critical"; text: string }

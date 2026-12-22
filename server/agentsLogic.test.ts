@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditHtml, badMessage, leadsFrom, lockPackages, mobile, waitingBookings } from "../agents/supabase/functions/company-clock/logic";
+import { auditHtml, badMessage, currentWork, leadsFrom, lockPackages, mobile, waitingBookings } from "../agents/supabase/functions/company-clock/logic";
 
 // The agents' tools run on Supabase; their pure logic is tested here with the site.
 
@@ -42,6 +42,18 @@ describe("message guard", () => {
     good.replace("عيادة النور", "[اسم المكان]"),
     "قصيرة",
   ])("stops %s", body => expect(badMessage(body, "عيادة النور")).not.toBeNull());
+});
+
+it("accepts any distinctive part of the business name, not a title like Dr", () => {
+  const body = "أهلاً بعيادة Ahmed Nasr في طنطا، مالقيناش لكم موقع. موقع بسيط هيسهّل حجز المواعيد على المرضى، والأسعار بتبدأ من 2000 جنيه. تحبوا نبعت التفاصيل؟";
+  expect(badMessage(body, "Dr Ahmed NASR")).toBeNull();
+  expect(badMessage(body, "Dr Samir")).not.toBeNull();
+});
+
+it("only repeats achievements in a meeting, never a check that has since passed", () => {
+  const row = (action: string, changed: boolean, summary: string) => ({ agent_id: "a", action, changed, summary });
+  const log = [row("check_security", false, "clean"), row("scan_city", true, "b"), row("check_security", true, "2 holes"), row("scan_city", true, "a"), { ...row("check_site", true, "x"), agent_id: "z" }];
+  expect(currentWork(log, "a").map(w => w.summary)).toEqual(["clean", "b", "a"]);
 });
 
 it("audits the page a crawler sees", () => {

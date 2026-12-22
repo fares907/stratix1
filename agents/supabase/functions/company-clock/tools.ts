@@ -131,7 +131,10 @@ async function writeMessage(ctx: Ctx, args: Json): Promise<Outcome> {
   let query = ctx.db.from("leads").select("id, name, category, city, address, phone, social_url, priority").not("phone", "is", null);
   query = args.lead_id ? query.eq("id", Number(args.lead_id)) : query.eq("status", "qualified");
   const { data: leads } = await query.order("priority", { ascending: false }).order("id").limit(300);
-  let lead = (leads ?? []).find((l) => (args.lead_id || !has.has(l.id)) && mobile(l.phone));
+  // محل رسالته ماعدّتش المراجعة النهارده: ندخل على اللي بعده بدل ما نفضل واقفين عنده
+  const { data: stuck } = await ctx.db.from("work_log").select("evidence").eq("action", "write_message").eq("ok", false).gte("created_at", hoursAgo(24)).limit(60);
+  const skip = new Set((stuck ?? []).map((s) => Number((s.evidence as Json).lead_id)));
+  let lead = (leads ?? []).find((l) => (args.lead_id || (!has.has(l.id) && !skip.has(l.id))) && mobile(l.phone));
   let followUp = false;
   if (!lead) {
     // متابعة واحدة بس للي اتبعتله من 4 أيام لشهر ومردّش
@@ -152,7 +155,7 @@ async function writeMessage(ctx: Ctx, args: Json): Promise<Outcome> {
     "عامية مصرية محترمة وطبيعية زي بني آدم بيكتب بإيده. 4 لـ 6 سطور قصيرة، من 200 لـ 500 حرف.\n" +
     "الترتيب: تحية باسم المكان، ثم فايدة واحدة محددة للنشاط ده بالذات (مثال: العيادة: المواعيد والحجز، المطعم: المنيو والمكان والطلب، الورشة: الخدمات والصور)، ثم إن الأسعار بتبدأ من 2000 جنيه، ثم سؤال واحد سهل الرد عليه.\n" +
     "ممنوع: خصم، «مجانًا»، ضمان، أول مركز، ميعاد تسليم، أي رقم غير 2000، أي لينك، أعمال سابقة، وعد بنتيجة (زي زيادة الحجوزات أو المبيعات)، الجزم إن مالهمش موقع (قولي «مالقيناش لكم موقع»)، ادعاء إنك زرت المكان أو زبون عنده، وأي كلام مش مؤكد عن المكان.";
-  const ask = `المكان: ${lead.name}\nالنشاط: ${String(lead.category).replace("shop:", "محل ")}\nالمدينة: ${lead.city}${lead.address ? `، ${lead.address}` : ""}\n` +
+  const ask = `المكان: ${lead.name} (اكتبي الاسم بنفس حروفه دي، ومن غير ترجمة)\nالنشاط: ${String(lead.category).replace("shop:", "محل ")}\nالمدينة: ${lead.city}${lead.address ? `، ${lead.address}` : ""}\n` +
     (followUp ? "دي متابعة: بعتنالهم رسالة قبل كده ومردّوش. فكّريهم بلطف بفايدة مختلفة، ومن غير عتاب.\n" : "") +
     `المؤكد بس: مالقيناش له موقع مسجّل على الخريطة.${lead.social_url ? " وعنده صفحة سوشيال." : ""}\n` +
     (old.length ? `رسايل سابقة (ماتقلّديش جملها):\n${old.map((o) => `- ${line(o, 160)}`).join("\n")}\n` : "") +

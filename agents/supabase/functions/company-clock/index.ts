@@ -13,6 +13,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
 import { type Agent, type Json, ModelsBusy, cairo, cairoDate, clip, dueDate, hoursAgo, line, list, llm, secret, similar, spoken } from "./shared.ts";
+import { currentWork } from "./logic.ts";
 import { SITE_CHANGE, TOOLS, type Ctx, type Outcome, catalog, raiseNeed, runTool } from "./tools.ts";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -135,10 +136,7 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
     db.from("tasks").select("agent_id, title, status, action").in("status", ["todo", "doing"]).order("id").limit(20),
   ]);
   const work = (logRows ?? []) as Log[], needs = needRows ?? [], open = openRows ?? [];
-  const latest = (id: string) => {
-    const seen = new Set<string>();
-    return work.filter((w) => w.agent_id === id && (w.changed || !seen.has(w.action)) && seen.add(w.action)).slice(0, 4);
-  };
+  const latest = (id: string) => currentWork(work, id);
 
   if (!meeting) {
     const { data: created } = await db.from("meetings").insert({ kind, status: "running", topic: label }).select("id").single();
@@ -174,10 +172,14 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
     const out = await think(speaker.id,
       `انت ${speaker.name}، ${speaker.title} في STRATIX (تصميم مواقع). ${clip(speaker.instructions, 300)}\n${RULES}`,
       `${label}. الدليل المتسجل على شغلك:\n${evidence || "- مفيش"}\n${blocked ? `واقف عندك:\n${blocked}\n` : ""}\nاللي اتقال:\n${clip(transcript, 2500)}\n\n` +
-        "في جملتين أو تلاتة: قول أهم نتيجة طلعت بيها ومعناها إيه للشركة، والخطوة الجاية المنطقية. ماتعيدش كلام زميل.\n" +
+        "في جملتين أو تلاتة: اتكلم عن شغلك انت بس من الدليل اللي فوق: أهم نتيجة، ومعناها إيه للشركة، وخطوتك انت الجاية. " +
+        "اللي زميل قاله اعتبره اتقال: ماتجيبش سيرته ولا سيرة العميل أو المشكلة اللي ذكرها، إلا لو عندك معلومة جديدة عنها. لو فحصك طلع سليم قول كده في جملة واحدة وخلاص.\n" +
         "idea: تحسين واحد محدد للموقع أو المبيعات طالع من الدليل ده، أو فاضي لو مفيش.\n" +
         '{"say": "...", "idea": ""}', { effort: "medium", max: 450 });
-    const text = spoken(out.say) || latest(speaker.id).map((w) => w.summary).join(" ");
+    // كلام مكرر من زميل: بنقول السجل نفسه بدله
+    const own = latest(speaker.id).map((w) => line(w.summary, 300)).join(" ");
+    const repeated = said.some((m) => m.agent_id !== "ceo" && similar(String(m.content), spoken(out.say)) > 0.5);
+    const text = (repeated ? "" : spoken(out.say)) || own;
     const { data: msg } = await db.from("messages").insert({ meeting_id: meeting.id, agent_id: speaker.id, kind: "speech", content: line(text || blocked, 1200) }).select("id").single();
     const idea = line(out.idea, 500);
     if (idea.length > 15) {
@@ -189,8 +191,8 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
 
   const critic = ctx.agents.get("critic");
   if (critic?.status === "active" && !spoke.has("critic")) {
-    const out = await think("critic", `انتي سلمى، ناقدة الفريق. بتقارني الكلام بالدليل، وبتقولي أهم حاجة ناقصة أو بتضيّع وقت. ${RULES}`,
-      `الدليل:\n${work.slice(0, 14).map((w) => `- ${ctx.name(w.agent_id)}: ${line(w.summary, 200)}`).join("\n")}\n\nالكلام:\n${clip(transcript, 3000)}\n\nجملتين أو تلاتة بالأسماء: {"say": "..."}`, { effort: "medium", max: 350 });
+    const out = await think("critic", `انتي سلمى، ناقدة الفريق. بتقارني الكلام بالدليل، وبتقولي أهم حاجة ناقصة أو بتضيّع وقت. ماتلخصيش اللي اتقال: نقد محدد لاسم محدد، والمطلوب منه بدالها. ${RULES}`,
+      `الدليل:\n${[...ctx.agents.keys()].flatMap((id) => currentWork(work, id, 2)).map((w) => `- ${ctx.name(w.agent_id)}: ${line(w.summary, 200)}`).join("\n")}\n\nالكلام:\n${clip(transcript, 3000)}\n\nجملتين أو تلاتة بالأسماء: {"say": "..."}`, { effort: "medium", max: 350 });
     await db.from("messages").insert({ meeting_id: meeting.id, agent_id: "critic", kind: "objection", content: spoken(out.say) || "الكلام مطابق للسجل، ومفيش اعتراض." });
     return "critic";
   }
@@ -199,7 +201,7 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
   const decision = await think("ceo", `انت نادر، المدير التنفيذي لـ STRATIX. هدفك عملاء أكتر وموقع أقوى. ${RULES}`,
     `${label}:\n${clip(transcript, 4500)}\n\nتوجيهات رئيس مجلس الإدارة:\n${ctx.directives || "مفيش جديد"}\n\nأفكار:\n${(ideas ?? []).map((p) => `#${p.id} ${ctx.name(p.agent_id)}: ${line(p.idea, 250)}`).join("\n") || "مفيش"}\n` +
       `مفتوح دلوقتي:\n${open.map((t) => `- ${line(t.title, 100)}`).join("\n") || "مفيش"}\n\nالأدوات (الفحوصات والبحث والكتابة شغالين لوحدهم في مواعيدهم، ماتوزعهمش تاني):\n${catalog()}\n\n` +
-      "say: ملخص بالفصحى البسيطة في 3 لـ 5 جمل: أهم اللي حصل، والقرار.\nideas: [{\"id\", \"approve\", \"reason\"}] اقبل المفيد اللي له أداة بس.\n" +
+      "الحاجات اللي محتاجة رئيس مجلس الإدارة نفسه (زي مكالمة عميل) مش مهمة لحد في الفريق: اذكرها في say بس، وهي متسجلة عنده.\nsay: ملخص بالفصحى البسيطة في 3 لـ 5 جمل: أهم اللي حصل، والقرار.\nideas: [{\"id\", \"approve\", \"reason\"}] اقبل المفيد اللي له أداة بس.\n" +
       "tasks: 3 بالكتير، كل واحدة بأداة من القايمة: [{\"action\", \"agent_id\", \"title\", \"args\", \"due\": \"today\" أو \"tomorrow\"}]. في site_change اكتب في args.request التعديل بالتفصيل. لو مفيش حاجة مفيدة سيبها فاضية.\n" +
       '{"say": "...", "ideas": [], "tasks": []}', { tier: "decide", effort: "high", max: 1100 });
   for (const d of list(decision.ideas)) {
@@ -210,6 +212,8 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
   for (const t of list(decision.tasks).slice(0, 3)) {
     const action = String(t.action), tool = action === "site_change" ? SITE_CHANGE : TOOLS[action];
     const title = line(t.title, 300);
+    // الشغل الثابت بيتعمل لوحده في ميعاده: لو اتسجل مهمة كان بيبان «خلصت» من غير أي فرق
+    if (action !== "site_change" && TOOLS[action]?.everyHours && !(action === "scan_city" && (t.args as Json | undefined)?.city)) continue;
     if (!tool || !title || (recent ?? []).some((r) => similar(r.title, title) > 0.7)) continue;
     const agent = tool.agent === "*" ? (ctx.agents.has(String(t.agent_id)) ? String(t.agent_id) : "ceo") : tool.agent;
     const args = { ...((t.args && typeof t.args === "object" ? t.args : {}) as Json) };
