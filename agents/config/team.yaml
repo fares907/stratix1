@@ -153,13 +153,13 @@ agents:
   # ── التطوير ────────────────────────────────────────────
   - id: developer
     name: أحمد
-    title: المطوّر
+    title: مصمم المواقع
     department: dev
     primary: groq:big
     fallback: openrouter:coder
-    tools: [read_repo, open_pull_request, web_check, view_stats]
+    tools: [read_repo, make_design, web_check, view_stats]
     duties:
-      - يصلح مشاكل الموقع في branch منفصل ويفتح Pull Request
+      - يعمل تصميمات للموقع ويعرضها على رئيس مجلس الإدارة، ومابيلمسش كود الموقع
 
   - id: reviewer
     name: رنا

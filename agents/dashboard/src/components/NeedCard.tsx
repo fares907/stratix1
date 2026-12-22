@@ -12,6 +12,9 @@ export function NeedCard({ need, agent }: { need: Approval; agent?: Agent }) {
   const [error, setError] = useState<string | null>(null);
   const details = typeof need.payload.details === "string" ? need.payload.details : "";
   const link = /^https:\/\/github\.com\/\S+$/.test(details) ? details : null;
+  const admin = need.payload.link === "https://stratix.website/admin";
+  const reply = /^الرد جاهز، انسخه وابعته: ([\s\S]+)$/.exec(details)?.[1];
+  const [copied, setCopied] = useState(false);
 
   async function close(status: "approved" | "rejected") {
     setBusy(true);
@@ -33,11 +36,13 @@ export function NeedCard({ need, agent }: { need: Approval; agent?: Agent }) {
       {need.kind === "need" ? (
         <div className="row">
           {link && <a className="btn primary" href={link} target="_blank" rel="noreferrer">افتح على GitHub</a>}
-          <button className={link ? "" : "primary"} disabled={busy} onClick={() => close("approved")}>اتعملت</button>
+          {reply && <button className="primary" onClick={() => void navigator.clipboard.writeText(reply).then(() => setCopied(true))}>{copied ? "اتنسخ" : "انسخ الرد"}</button>}
+          {admin && <a className="btn" href="/admin">افتح لوحة الحجوزات</a>}
+          <button className={link || reply ? "" : "primary"} disabled={busy} onClick={() => close("approved")}>اتعملت</button>
           <button className="ghost" disabled={busy} onClick={() => close("rejected")}>مش محتاجينها</button>
         </div>
       ) : (
-        <a className="btn primary" href="/hq/approvals/">راجعها وقرر</a>
+        <a className="btn primary" href="/hq/approvals/">{need.kind === "design" ? "اتفرج على التصميم" : "راجعها وقرر"}</a>
       )}
     </div>
   );

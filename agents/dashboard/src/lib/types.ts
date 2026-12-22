@@ -67,7 +67,7 @@ export const ACTIONS: Record<string, string> = {
   places: "قاعدة الأماكن",
   customers: "متابعة الحجوزات", check_site: "فحص الموقع", check_security: "فحص الأمان", audit_pages: "مراجعة الصفحات",
   check_code: "مراجعة الكود", check_domain: "الدومين", finance: "الحسابات", traffic: "الزوار", projects: "المشاريع",
-  write_document: "مستند", site_change: "تعديل في الموقع",
+  write_document: "مستند", make_design: "تصميم للعرض",
 };
 
 export interface Lead {
@@ -122,7 +122,7 @@ export const TOOLS: Record<string, string> = {
   view_stats: "📊 لوحة الموقع: الإحصائيات",
   read_repo: "يقرا كود الموقع",
   read_infra: "يقرا الاشتراكات والبنية",
-  open_pull_request: "يفتح Pull Request",
+  make_design: "يعمل تصميمات للعرض",
   comment_pull_request: "يعلّق على Pull Request",
 };
 

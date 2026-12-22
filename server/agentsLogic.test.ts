@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { auditHtml, badMessage, currentWork, leadsFrom, lockPackages, mobile, waitingBookings } from "../agents/supabase/functions/company-clock/logic";
+import { factsByAgent, siteSections, waitingCustomers } from "../agents/supabase/functions/company-clock/sitefacts";
+import { badDesign, cleanDesign } from "../agents/supabase/functions/company-clock/design";
 
 // The agents' tools run on Supabase; their pure logic is tested here with the site.
 
@@ -70,4 +72,52 @@ it("reads packages from the lockfile", () => {
 it("finds bookings nobody answered", () => {
   const facts = "آخر الحجوزات:\n- STRX-AB12 | Test Client | 2026-12-18 | جديد | المرحلة: استلام | \n- STRX-CD34 | Other | 2026-10-14 | مقفول | المرحلة: اتسلّم | ";
   expect(waitingBookings(facts, "2026-12-22")).toEqual([{ id: "STRX-AB12", name: "Test Client", date: "2026-12-18", days: 4 }]);
+});
+
+describe("designs", () => {
+  const good = `<header class='hero'><h1>موقع لعيادتك</h1><p class='lead'>${"كلام حقيقي عن الخدمة. ".repeat(15)}</p><a class='btn'>احجز</a><p class='price'>2000 جنيه</p></header>`;
+  it("accepts a complete design", () => expect(badDesign(good)).toBeNull());
+  it.each([
+    good + "<p>أكتر من 500 عميل</p>",
+    good + "<p>+90 مشروع</p>",
+    good + "<p>زيادة 40%</p>",
+    good + "<h2>آراء العملاء</h2>",
+    good + "<p>٩٠٠ جنيه</p>",
+    "<h1 class='x'>قصير</h1>",
+  ])("stops made-up claims and stubs %#", html => expect(badDesign(html)).not.toBeNull());
+  it("keeps markup and drops anything active or external", () => {
+    const out = cleanDesign(`<script>alert(1)</script><h1 onclick="x()" class='grad'>أهلاً</h1><img src="https://evil.example/a.png"><a href='javascript:x'>y</a><style>@import "x"; .a{background:url(https://evil.example)}</style><iframe src="x"></iframe><form><input></form><script>tail`);
+    expect(out).toContain("<h1 class='grad'>أهلاً</h1>");
+    expect(out).not.toMatch(/script|onclick|evil|href|iframe|form|import/i);
+  });
+});
+
+describe("live site numbers", () => {
+  const at = Date.UTC(2026, 11, 22, 10);
+  const data = {
+    ledger: { thisMonth: { income: 2500, expense: 0, net: 2500 }, thisYear: {} },
+    bookings: { total: 2, byStatus: { new: 1, closed: 1 }, byPaymentStatus: { paid: 1 } },
+    traffic: { today: { visitors: 4, views: 9 }, last7: { visitors: 20, views: 41 }, previous7: { visitors: 11 }, bySource: { google: 12 }, byDevice: { mobile: 15 } },
+    recentBookings: [
+      { publicId: "STRX-AB12", name: "منى علي", status: "new", stage: "received", projectType: "company", details: "موقع\n| لعيادة", createdAt: at },
+      { publicId: "STRX-OLD", name: "سامي", status: "closed", stage: "delivered", createdAt: at - 9e8 },
+    ],
+    recentContacts: [{ topic: "new_site", status: "new", note: "عايز موقع", createdAt: at }],
+  };
+  it("gives each employee only what their permissions cover", () => {
+    const facts = factsByAgent(siteSections(data), [{ id: "analytics", tools: ["view_stats"] }, { id: "ceo", tools: ["read_all"] }, { id: "scout", tools: ["osm_search"] }]);
+    expect(facts.analytics).toContain("زوار النهارده 4 (9 مشاهدة)");
+    expect(facts.analytics).not.toContain("منى");
+    expect(facts.ceo).toContain("2,500 جنيه");
+    expect(facts.scout).toBeUndefined();
+  });
+  it("keeps the booking line readable by the older parser", () => {
+    expect(waitingBookings(siteSections(data).bookings, "2026-12-23")).toEqual([{ id: "STRX-AB12", name: "منى علي", date: "2026-12-22", days: 1 }]);
+  });
+  it("lists who is waiting, with a reply ready", () => {
+    const waiting = waitingCustomers(data, at + 3 * 86_400_000);
+    expect(waiting.map(w => [w.key, w.days])).toEqual([["booking:STRX-AB12", 3], [`contact:${at}`, 3]]);
+    expect(waiting[0].reply).toContain("أهلاً منى");
+  });
+  it("survives an empty answer", () => expect(waitingCustomers({})).toEqual([]));
 });

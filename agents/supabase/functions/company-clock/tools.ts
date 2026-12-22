@@ -4,6 +4,8 @@ import { type Agent, type Json, ModelsBusy, clip, hoursAgo, line, llm, similar }
 import {
   CITIES, REQUIRED_HEADERS, auditHtml, badMessage, leadsFrom, lockPackages, mobile, overpassQuery, waitingBookings, type PageFinding,
 } from "./logic.ts";
+import type { Waiting } from "./sitefacts.ts";
+import { CLASSES, badDesign, cleanDesign, designPage } from "./design.ts";
 
 export interface Ctx { db: SupabaseClient; agents: Map<string, Agent>; facts: Record<string, string>; today: string }
 export interface Outcome { ok: boolean; changed: boolean; summary: string; evidence?: Json }
@@ -21,13 +23,13 @@ const github = async (path: string) => {
 };
 
 /** احتياج من رئيس مجلس الإدارة: بيتسجل مرة واحدة طول ما هو مفتوح، ومايتكررش بعد ما يرد عليه بأسبوع */
-export async function raiseNeed(ctx: Ctx, agentId: string, key: string, summary: string, details = ""): Promise<boolean> {
+export async function raiseNeed(ctx: Ctx, agentId: string, key: string, summary: string, details = "", link = ""): Promise<boolean> {
   const { data: before } = await ctx.db.from("approvals").select("id, status, created_at").eq("kind", "need").eq("payload->>key", key)
     .order("id", { ascending: false }).limit(1);
   const last = before?.[0];
   // اللي اتحل لوحده (executed) ورجع تاني مشكلة جديدة ولازم تتقال
   if (last && (last.status === "pending" || (last.status !== "executed" && Date.parse(last.created_at) > Date.now() - 7 * 86_400_000))) return false;
-  const { error } = await ctx.db.from("approvals").insert({ agent_id: agentId, kind: "need", summary: line(summary, 300), payload: { key, details: clip(details, 1500) }, reasons: [] });
+  const { error } = await ctx.db.from("approvals").insert({ agent_id: agentId, kind: "need", summary: line(summary, 300), payload: { key, details: clip(details, 1500), ...(link ? { link } : {}) }, reasons: [] });
   return !error;
 }
 const closeNeed = (ctx: Ctx, key: string) =>
@@ -232,17 +234,18 @@ async function pipeline(ctx: Ctx): Promise<Outcome> {
 }
 
 async function customers(ctx: Ctx): Promise<Outcome> {
-  const bookings = ctx.facts.projects ?? ctx.facts.support ?? "";
-  const waiting = waitingBookings(bookings, ctx.today);
-  if (bookings) await closeSolved(ctx, "booking:", (key) => waiting.some((b) => key === `booking:${b.id}`));
-  let raised = 0;
-  for (const b of waiting) {
-    if (await raiseNeed(ctx, "support", `booking:${b.id}`, `عميل حجز من الموقع ولسه محدش كلّمه: ${b.name} (${b.id}) من ${b.days} يوم`,
-      "افتح لوحة الموقع (/admin) ← الحجوزات، كلّمه، وغيّر حالته لـ«اتكلمنا معاه».")) raised++;
+  let waiting: Waiting[];
+  try { waiting = JSON.parse(ctx.facts._waiting) as Waiting[]; }
+  catch {
+    // الموقع ماردّش من شوية: بنشتغل بآخر نص متسجل
+    waiting = waitingBookings(ctx.facts.projects ?? ctx.facts.support ?? "", ctx.today).map((b) => ({ key: `booking:${b.id}`, label: `حجز جديد من ${b.name} (${b.id})`, days: b.days, reply: "" }));
   }
+  if (ctx.facts.projects ?? ctx.facts.support) for (const kind of ["booking:", "contact:"]) await closeSolved(ctx, kind, (key) => waiting.some((w) => w.key === key));
+  let raised = 0;
+  for (const w of waiting) if (await raiseNeed(ctx, "support", w.key, w.label, w.reply ? `الرد جاهز، انسخه وابعته: ${w.reply}` : "", `${SITE}/admin`)) raised++;
   return waiting.length
-    ? { ok: true, changed: raised > 0, summary: `${waiting.length} حجز مستني حد يكلّم صاحبه: ${waiting.map((b) => `${b.name} من ${b.days} يوم`).join("، ")}.`, evidence: { waiting } }
-    : { ok: true, changed: false, summary: "مفيش حجز مستني رد." };
+    ? { ok: true, changed: raised > 0, summary: `${waiting.length} عميل مستني رد: ${waiting.slice(0, 5).map((w) => `${w.label}${w.days ? ` من ${w.days} يوم` : " النهارده"}`).join("؛ ")}. جهّزت الرد وبلّغت بيه.`, evidence: { waiting } }
+    : { ok: true, changed: false, summary: "راجعت الحجوزات وطلبات التواصل، ومفيش حد مستني رد." };
 }
 
 // ── الموقع ───────────────────────────────────────────────
@@ -315,16 +318,12 @@ async function checkSecurity(ctx: Ctx): Promise<Outcome> {
 async function auditPages(ctx: Ctx): Promise<Outcome> {
   const findings: PageFinding[] = [];
   for (const path of ["/", "/en"]) findings.push(...auditHtml(await (await get(SITE + path)).text(), path));
-  // كل ملاحظة بتتحول لتعديل حقيقي على الموقع: أحمد بيفتح بيه Pull Request
-  let queued = 0;
-  for (const f of findings.slice(0, 3)) {
-    const { data: before } = await ctx.db.from("tasks").select("id").eq("action", "site_change").eq("args->>key", f.key).limit(1);
-    if (before?.length) continue;
-    await ctx.db.from("tasks").insert({ agent_id: "developer", title: `تعديل في الموقع: ${f.text}`, details: `الصفحة ${f.key.split(":")[0]}`, status: "todo", action: "site_change", args: { key: f.key, request: `في صفحة ${f.key.split(":")[0]}: ${f.text}` }, due_date: ctx.today });
-    queued++;
-  }
+  // محدش في الفريق بيلمس كود الموقع: الملاحظة بتوصل لصاحب الشركة وهو يقرر
+  await closeSolved(ctx, "audit:", (key) => findings.some((f) => key === `audit:${f.key}`));
+  let raised = false;
+  for (const f of findings.slice(0, 3)) raised = await raiseNeed(ctx, "developer", `audit:${f.key}`, `ملاحظة على الموقع: ${f.text}`, `الصفحة ${f.key.split(":")[0]}`) || raised;
   return findings.length
-    ? { ok: true, changed: queued > 0, summary: `راجعت الصفحة العربي والإنجليزي زي ما جوجل بيشوفهم: ${findings.map((f) => `${f.text} (${f.key.split(":")[0]})`).join("؛ ")}.${queued ? ` سجّلت ${queued} تعديل على الموقع.` : ""}`, evidence: { findings, queued } }
+    ? { ok: true, changed: raised, summary: `راجعت الصفحة العربي والإنجليزي زي ما جوجل بيشوفهم: ${findings.map((f) => `${f.text} (${f.key.split(":")[0]})`).join("؛ ")}.`, evidence: { findings } }
     : { ok: true, changed: false, summary: "راجعت الصفحة العربي والإنجليزي زي ما جوجل بيشوفهم: العنوان والوصف والصور والبيانات المنظّمة كلها سليمة.", evidence: { findings } };
 }
 
@@ -340,8 +339,7 @@ async function checkCode(ctx: Ctx): Promise<Outcome> {
   const broken = main.filter((r) => r.conclusion === "failure").map((r) => String(r.name));
   const failing = rows.filter((r) => (r.failed as unknown[]).length), ready = rows.filter((r) => !(r.failed as unknown[]).length && !r.pending);
   let raised = false;
-  // تعديلات أحمد (merge:agents/...) بتتقفل من زرارها، والباقي بيتقفل لما الـ PR يتقفل
-  await closeSolved(ctx, "merge:", (key) => !/^merge:\d+$/.test(key) || pulls.some((p) => key === `merge:${p.number}`));
+  await closeSolved(ctx, "merge:", (key) => pulls.some((p) => key === `merge:${p.number}`));
   for (const r of ready.filter((r) => Number(r.days) >= 1)) raised = await raiseNeed(ctx, "reviewer", `merge:${r.number}`, `تعديل جاهز على الموقع مستني موافقتك: ${r.title}`, String(r.url)) || raised;
   const parts = [
     broken.length ? `الاختبارات على النسخة الأساسية واقعة (${broken.join("، ")})` : "الاختبارات على النسخة الأساسية ناجحة",
@@ -361,10 +359,12 @@ async function checkDomain(ctx: Ctx): Promise<Outcome> {
   return { ok: true, changed: days < 45, summary: `الدومين stratix.website ساري ${days} يوم (لحد ${String(event.eventDate).slice(0, 10)}).`, evidence: { days, until: event.eventDate } };
 }
 
-const fromFacts = (key: string, label: string) => (ctx: Ctx): Promise<Outcome> => {
+const fromFacts = (key: string, action: string, label: string) => async (ctx: Ctx): Promise<Outcome> => {
   const text = ctx.facts[key];
-  const at = String(ctx.facts._at ?? "").slice(0, 16).replace("T", " ");
-  return Promise.resolve(text ? { ok: true, changed: false, summary: `${label} (آخر تحديث ${at}): ${line(text, 700)}`, evidence: { text, at } } : { ok: false, changed: false, summary: `${label}: الأرقام مش متاحة دلوقتي.` });
+  if (!text) return { ok: false, changed: false, summary: `${label}: الأرقام مش متاحة دلوقتي.` };
+  const { data } = await ctx.db.from("work_log").select("evidence").eq("action", action).eq("ok", true).order("id", { ascending: false }).limit(1);
+  const changed = (data?.[0]?.evidence as Json | undefined)?.text !== text;
+  return { ok: true, changed, summary: `${label}: ${line(text, 700)}`, evidence: { text, at: ctx.facts._at } };
 };
 
 async function writeDocument(ctx: Ctx, args: Json): Promise<Outcome> {
@@ -384,26 +384,62 @@ async function writeDocument(ctx: Ctx, args: Json): Promise<Outcome> {
   return { ok: true, changed: true, summary: `كتبت «${title}» وراجعته سلمى.`, evidence: { document: text } };
 }
 
+// ── أحمد: تصميمات للعرض ──────────────────────────────────
+async function makeDesign(ctx: Ctx, args: Json): Promise<Outcome> {
+  let request = clip(args.request ?? args.title, 1200);
+  // نسخة معدّلة من تصميم قديم: صاحب الشركة كتب ملاحظته عليه
+  let previous = "";
+  if (Number(args.base)) {
+    const { data } = await ctx.db.from("approvals").select("payload").eq("kind", "design").eq("id", Number(args.base)).maybeSingle();
+    const old = (data?.payload ?? {}) as Json;
+    previous = clip(old.body_html, 9000);
+    request = `${clip(old.request, 700)}\nالتعديل المطلوب على النسخة اللي فاتت: ${clip(args.note, 600)}`;
+  }
+  if (!request.trim()) return { ok: false, changed: false, summary: "محتاج أعرف التصميم المطلوب لإيه." };
+  const dev = ctx.agents.get("developer")!;
+  const system = `انت ${dev.name}، مصمم مواقع في STRATIX (تصميم مواقع في مصر لأصحاب الأنشطة، الأسعار من 2000 لـ 3000 جنيه). بتعمل تصميم كامل لصفحة أو جزء منها عشان صاحب الشركة يتفرج عليه ويقرر.\n` +
+    `الشكل الأساسي (خلفية غامقة وتدرّج بنفسجي ووردي وسماوي) جاهز، استخدم الكلاسات دي: ${CLASSES}. وتقدر تزوّد <style> صغير في الأول لحاجة مميزة في التصميم.\n` +
+    "التصميم: فكرة واضحة، ترتيب بيمشّي الزائر لخطوة واحدة، كلام حقيقي قصير ومقنع بالعربي، ومسافات مريحة على الموبايل. الأقسام اللي الطلب محتاجها بس.\n" +
+    "ممنوع: جافاسكريبت، لينكات، صور من برّه (استخدم .frame)، عدد عملاء أو نسب أو سنين خبرة، آراء عملاء، أي سعر برّه 2000 لـ 3000 جنيه.\n" +
+    `رد بـ JSON بس، وجوه الـ html استخدم علامة ' للخصائص: {"title": "اسم التصميم", "idea": "فكرته في جملة", "html": "محتوى الـ body"}`;
+  let html = "", title = "", idea = "", why = "";
+  for (let i = 0; i < 2; i++) {
+    const out = await llm(ctx.db, "developer", system,
+      `المطلوب: ${request}${previous ? `\n\nالنسخة اللي فاتت (عدّل عليها وماتبدأش من الأول):\n${previous}` : ""}${why ? `\n\nالمحاولة اللي فاتت اترفضت: ${why}. ابعت التصميم كامل بعد ما تصلّح ده.` : ""}`,
+      { tier: "decide", effort: "low", max: 3600 });
+    html = cleanDesign(out.html);
+    title = line(out.title, 90) || line(request, 90);
+    idea = line(out.idea, 300);
+    why = badDesign(html) ?? "";
+    if (!why) break;
+  }
+  if (why) return { ok: false, changed: false, summary: `تصميم «${title}» ماطلعش بمستوى يتعرض (${why}).`, evidence: { why } };
+  const { data, error } = await ctx.db.from("approvals").insert({
+    agent_id: "developer", kind: "design", summary: `تصميم للعرض: ${title}`, reasons: [],
+    payload: { request, idea, body_html: html, html: designPage(html) },
+  }).select("id").single();
+  if (error) throw new Error(error.message);
+  return { ok: true, changed: true, summary: `عملت تصميم «${title}»، وتقدر تتفرج عليه من صفحة «مستنيك». ده عرض بس، والموقع نفسه ماتغيّرش.`, evidence: { design: data.id, idea } };
+}
+
 export const TOOLS: Record<string, Tool> = {
   scan_city: { agent: "scout", needs: "osm_search", what: "يدوّر في مدينة على أماكن مالهاش موقع ويضيفها للقايمة", args: `city: ${Object.keys(CITIES).join("، ")}`, everyHours: 1.5, run: scanCity },
   review_leads: { agent: "qualifier", needs: "update_leads", what: "يراجع قايمة المحلات ويشيل اللي رقمه مش نافع أو متكرر", everyHours: 12, run: reviewLeads },
   write_message: { agent: "writer", needs: "draft_message", what: "يكتب رسالة واتساب لمحل من القايمة ويراجعها ويجهّزها للإرسال", args: "lead_id (اختياري)", everyHours: 1, run: writeMessage },
   pipeline: { agent: "outreach", needs: "read_leads", what: "يعدّ العملاء المحتملين في كل مرحلة ويطلب إرسال الجاهز", everyHours: 6, run: pipeline },
-  customers: { agent: "support", needs: "view_bookings", what: "يشوف الحجوزات اللي محدش رد على أصحابها وينبّه عليها", everyHours: 4, run: customers },
+  customers: { agent: "support", needs: "view_bookings", what: "يراجع الحجوزات وطلبات التواصل الجديدة، ويجهّز الرد وينبّه عليها فورًا", everyHours: 2, run: customers },
   check_site: { agent: "uptime", needs: "web_check", what: "يدخل على كل صفحات الموقع ويقيس سرعتها ويتأكد إنها شغالة", everyHours: 2, run: checkSite },
   check_security: { agent: "security", needs: "web_check", what: "يفحص حماية الموقع والملفات السرّية وثغرات المكتبات", everyHours: 24, run: checkSecurity },
-  audit_pages: { agent: "developer", needs: "web_check", what: "يراجع صفحات الموقع زي جوجل، وأي عيب يسجّله تعديل", everyHours: 24, run: auditPages },
+  audit_pages: { agent: "developer", needs: "web_check", what: "يراجع صفحات الموقع زي جوجل، وأي عيب يبلّغ بيه", everyHours: 24, run: auditPages },
+  make_design: { agent: "developer", needs: "make_design", what: "يعمل تصميم لصفحة أو جزء من الموقع ويعرضه على رئيس مجلس الإدارة يتفرج عليه (عرض بس، ومابيغيّرش الموقع)", args: "request: التصميم المطلوب بالتفصيل", run: makeDesign },
   check_code: { agent: "reviewer", needs: "read_repo", what: "يراجع التعديلات المفتوحة والاختبارات على GitHub", everyHours: 12, run: checkCode },
   check_domain: { agent: "infra", needs: "read_infra", what: "يعرف الدومين هيخلص إمتى", everyHours: 72, run: checkDomain },
-  finance: { agent: "finance", needs: "view_finance", what: "يقرا أرقام الدخل والمصاريف والتحصيل", run: fromFacts("finance", "الحسابات") },
-  traffic: { agent: "analytics", needs: "view_stats", what: "يقرا عدد زوار الموقع ومصدرهم", run: fromFacts("analytics", "الزوار") },
-  projects: { agent: "projects", needs: "view_bookings", what: "يقرا الحجوزات ومراحل المشاريع", run: fromFacts("projects", "المشاريع") },
+  finance: { agent: "finance", needs: "view_finance", what: "يقرا أرقام الدخل والمصاريف والتحصيل", everyHours: 24, run: fromFacts("finance", "finance", "الحسابات") },
+  traffic: { agent: "analytics", needs: "view_stats", what: "يقرا عدد زوار الموقع النهارده ومصدرهم", everyHours: 4, run: fromFacts("analytics", "traffic", "الزوار") },
+  projects: { agent: "projects", needs: "view_bookings", what: "يقرا الحجوزات ومراحل المشاريع", everyHours: 12, run: fromFacts("projects", "projects", "المشاريع") },
   write_document: { agent: "*", needs: "", what: "يكتب مستند (تقرير، خطة، نص) من البيانات الحقيقية", args: "title, details", run: writeDocument },
 };
-// تعديل الموقع مابيتنفذش هنا: محتاج الكود نفسه والاختبارات، فبيتعمل على GitHub (stratix_agents/sitechange.py)
-export const SITE_CHANGE = { agent: "developer", needs: "open_pull_request", what: "يعدّل في شكل الموقع أو كلامه، ويختبر التعديل ويفتح بيه Pull Request مستني الموافقة", args: "request: التعديل المطلوب بالتفصيل" };
-
-export const catalog = () => [...Object.entries(TOOLS), ["site_change", SITE_CHANGE] as const]
+export const catalog = () => Object.entries(TOOLS)
   .map(([k, t]) => `- ${k} (${t.agent === "*" ? "أي موظف" : t.agent}): ${t.what}${t.args ? ` | ${t.args}` : ""}`).join("\n");
 
 /** بيشغّل أداة ويسجّل اللي حصل فعلًا، نجح أو فشل */

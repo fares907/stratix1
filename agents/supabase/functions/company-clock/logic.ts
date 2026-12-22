@@ -85,7 +85,7 @@ export function badMessage(body: string, leadName: string): string | null {
  * الشغل اللي يتقال في الاجتماع. الفحص بيتقال آخر نتيجة ليه بس (مشكلة اتحلّت مابترجعش تتقال)،
  * والإنجازات (محلات، رسايل، تعديلات) كلها. السجل جاي الأحدث الأول.
  */
-const ACHIEVEMENTS = new Set(["scan_city", "write_message", "site_change", "write_document", "places"]);
+const ACHIEVEMENTS = new Set(["scan_city", "write_message", "make_design", "write_document", "places"]);
 export function currentWork<T extends { agent_id: string; action: string; changed: boolean }>(log: T[], agentId: string, max = 4): T[] {
   const seen = new Set<string>();
   return log.filter((w) => {
