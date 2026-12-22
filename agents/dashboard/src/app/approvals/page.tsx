@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { DesignCard } from "@/components/DesignCard";
 import { NeedCard } from "@/components/NeedCard";
 import { PageHead } from "@/components/ui";
 import { supabase } from "@/lib/supabase";
@@ -28,7 +29,7 @@ export default function ApprovalsPage() {
 
   return (
     <>
-      <PageHead eyebrow="قرارك" title="مستنيك" subtitle="اللي الفريق محتاجه منك، وأي رسالة فيها سعر أو وعد محتاج موافقتك." />
+      <PageHead eyebrow="قرارك" title="مستنيك" subtitle="اللي الفريق محتاجه منك، وتصميمات أحمد، وأي رسالة فيها سعر أو وعد محتاج موافقتك." />
       <div className="segmented" style={{ marginBottom: 16 }}>
         <button className={tab === "pending" ? "primary" : ""} onClick={() => setTab("pending")}>
           مستنية ({approvals.rows.filter(a => a.status === "pending").length})
@@ -40,7 +41,9 @@ export default function ApprovalsPage() {
       {approvals.error && <p className="error">{approvals.error}</p>}
       {rows.length === 0 && <p className="muted panel">مفيش حاجة هنا.</p>}
       {rows.map(a =>
-        a.kind === "need" && a.status === "pending" ? (
+        a.kind === "design" ? (
+          <DesignCard key={a.id} design={a} agent={agents.rows.find(x => x.id === a.agent_id)} />
+        ) : a.kind === "need" && a.status === "pending" ? (
           <NeedCard key={a.id} need={a} agent={agents.rows.find(x => x.id === a.agent_id)} />
         ) : a.kind === "need" ? (
           <div key={a.id} className="panel row between">

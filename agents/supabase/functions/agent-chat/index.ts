@@ -9,7 +9,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
 import { type Json, ModelsBusy, type Turn, cairo, clip, dueDate, line, list, llm, secret, similar } from "../company-clock/shared.ts";
-import { SITE_CHANGE, TOOLS, type Outcome, catalog } from "../company-clock/tools.ts";
+import { TOOLS, type Outcome, catalog } from "../company-clock/tools.ts";
 
 // الصلاحيات اللي المدير التنفيذي يقدر يفتحها أو يقفلها لأي موظف لما رئيس مجلس الإدارة يطلب
 const PERMISSIONS: Record<string, string> = {
@@ -18,7 +18,7 @@ const PERMISSIONS: Record<string, string> = {
   assign_task: "يوزّع مهام", request_approval: "يطلب موافقة", write_report: "يكتب التقرير", osm_search: "يبحث في الخريطة",
   write_leads: "يضيف عملاء محتملين", read_leads: "يقرا العملاء المحتملين", update_leads: "يعدّل العملاء المحتملين", web_check: "يفحص مواقع",
   draft_message: "يكتب مسودة رسالة", send_message: "يبعت رسايل للعملاء", read_inbox: "يقرا الإيميلات الواردة", read_repo: "يقرا كود الموقع",
-  read_infra: "يقرا الاشتراكات والبنية", open_pull_request: "يفتح Pull Request", comment_pull_request: "يعلّق على Pull Request",
+  read_infra: "يقرا الاشتراكات والبنية", make_design: "يعمل تصميمات للعرض", comment_pull_request: "يعلّق على Pull Request",
 };
 
 const cors = {
@@ -109,7 +109,8 @@ Deno.serve(async (req) => {
     "الصدق: الكلام عن اللي حصل من السجل ونتيجة الأدوات بس. اللي مش موجود فيهم قول إنه مش عندك. رأيك قوله على إنه رأيك.\n\n" +
     "إزاي بتشتغل: لو طلبه أو سؤاله محتاج معلومة جديدة أو تنفيذ، اختار من الأدوات دي وهتتنفذ دلوقتي وانت معاه:\n" + catalog() + "\n" +
     "- type=run: نفّذ الأداة دلوقتي (الأغلب). لو قال «شوف» أو «ادخل» أو «افحص» أو «دوّر» أو وافق على حاجة عرضتها، نفّذ ماتسألش.\n" +
-    "- type=task: لـ site_change دايمًا (بتاخد وقت وبتطلع Pull Request)، أو لو حدد يوم تاني.\n" +
+    "- type=task: لو حدد يوم تاني.\n" +
+    "- محدش في الفريق بيعدّل كود الموقع. لو طلب تغيير في شكله، اعمل make_design واكتب الطلب بالتفصيل في args.request، وقوله إنه عرض يتفرج عليه من صفحة «مستنيك» والموقع ماتغيّرش.\n" +
     "- لو مفيش أداة بتعمل المطلوب، قول بوضوح إنه مش في إيدك دلوقتي وإيه أقرب حاجة تقدر تعملها. ممنوع «حاضر هعملها» من غير action.\n" +
     (isCeo ? `- type=grant أو revoke مع agent_id و permission: تفتح أو تقفل صلاحية لموظف. الصلاحيات: ${Object.keys(PERMISSIONS).join("، ")}\n- الفريق: ${people.filter((a) => a.status !== "fired").map((a) => `${a.id}=${a.name}`).join("، ")}\n` : "") +
     `\nرد بـ JSON بس: {"reply": "ردك", "actions": [{"type": "run", "action": "كود الأداة", "args": {}, "due": "today"}]} و actions فاضية لو الكلام مش محتاج تنفيذ.\n\nمرجع:\n${memory}`;
@@ -139,10 +140,6 @@ Deno.serve(async (req) => {
         const next = type === "grant" ? [...new Set([...tools, tool])] : tools.filter((t) => t !== tool);
         const { error } = await db.from("agents").update({ tools: next }).eq("id", target.id);
         if (!error) { target.tools = next; done.push(`${type === "grant" ? "فتحت" : "قفلت"} لـ${target.name} صلاحية «${PERMISSIONS[tool]}»`); }
-      } else if (action === "site_change") {
-        const request = line(args.request ?? message, 1200);
-        const { error } = await db.from("tasks").insert({ agent_id: SITE_CHANGE.agent, title: line(request, 200), details: "بطلب من رئيس مجلس الإدارة في الشات.", status: "todo", source: "chairman", action, args: { request }, due_date: due });
-        if (!error) done.push("اتسجّل تعديل على الموقع عند أحمد: هيتعمل ويتختبر على GitHub ويوصلك Pull Request تنشره انت");
       } else if (TOOLS[action] && (type === "task" || due > today)) {
         const agentFor = TOOLS[action].agent === "*" ? agentId : TOOLS[action].agent;
         const { error } = await db.from("tasks").insert({ agent_id: agentFor, title: line(args.title ?? message, 200), details: "بطلب من رئيس مجلس الإدارة في الشات.", status: "todo", source: "chairman", action, args, due_date: due });
@@ -150,6 +147,7 @@ Deno.serve(async (req) => {
       } else if (TOOLS[action] && runs < 2) {
         runs++;
         if (action === "write_document") args.title ??= message;
+        if (action === "make_design") args.request ??= message;
         const r = await runNow(action, args, agentId);
         results.push(`${TOOLS[action].what}: ${r.ok ? "" : "(ماكملتش) "}${clip((r.evidence?.document as string) ?? r.summary, 3500)}`);
         if (r.evidence?.document) done.push(`المستند:\n${clip(r.evidence.document, 7000)}`);

@@ -14,13 +14,45 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
 import { type Agent, type Json, ModelsBusy, cairo, cairoDate, clip, dueDate, hoursAgo, line, list, llm, secret, similar, spoken } from "./shared.ts";
 import { currentWork } from "./logic.ts";
-import { SITE_CHANGE, TOOLS, type Ctx, type Outcome, catalog, raiseNeed, runTool } from "./tools.ts";
+import { factsByAgent, siteSections, waitingCustomers } from "./sitefacts.ts";
+import { TOOLS, type Ctx, type Outcome, catalog, raiseNeed, runTool } from "./tools.ts";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const DAY_START = 8, DAY_END = 22, EVENING = 16, MAX_SPEAKERS = 6, MAX_TRIES = 3;
 
 interface Shared extends Ctx { directives: string; name: (id: unknown) => string }
 interface Log { agent_id: string; action: string; ok: boolean; changed: boolean; summary: string; created_at: string }
+
+/** أرقام الموقع الحقيقية كل 10 دقايق. لو الموقع ماردّش بنكمّل بآخر أرقام عندنا */
+async function freshFacts(db: SupabaseClient, agents: Agent[], old: Record<string, string>): Promise<Record<string, string>> {
+  if (Date.now() - Date.parse(old._site_at ?? "") < 600_000) return old;
+  try {
+    const key = await secret("SITE_FACTS_KEY");
+    if (!key) return old;
+    const res = await fetch("https://stratix.website/api/agents/facts", { headers: { "x-clock-key": key, "User-Agent": "stratix-agents/2.0" }, signal: AbortSignal.timeout(12_000) });
+    if (!res.ok) throw new Error(`الموقع رجّع ${res.status}`);
+    const data = (await res.json()) as Json, at = new Date().toISOString();
+    const value = { ...old, ...factsByAgent(siteSections(data), agents), _waiting: JSON.stringify(waitingCustomers(data)), _at: at, _site_at: at };
+    await db.from("company_settings").upsert({ key: "latest_facts", value });
+    return value;
+  } catch (e) {
+    console.error("site facts:", (e as Error).message);
+    return old;
+  }
+}
+
+/** عميل جديد وصل ولسه ماتبلّغش عنه: بيتعمل فورًا، ومن غير ما يستنى ميعاد المراجعة */
+async function newCustomer(ctx: Shared): Promise<string | null> {
+  let keys: string[] = [];
+  try { keys = (JSON.parse(ctx.facts._waiting ?? "[]") as Array<{ key: string }>).map((w) => w.key); } catch { return null; }
+  if (!keys.length || ctx.agents.get("support")?.status !== "active") return null;
+  const { data } = await ctx.db.from("approvals").select("payload").eq("kind", "need").in("payload->>key", keys);
+  const known = new Set((data ?? []).map((a) => (a.payload as Json).key));
+  if (keys.every((k) => known.has(k))) return null;
+  const out = await runTool(ctx, "customers", {});
+  if (out.changed) await say(ctx, "support", out.summary);
+  return "customers: new";
+}
 
 async function context(db: SupabaseClient): Promise<Shared> {
   const [roster, factsRow, notes] = await Promise.all([
@@ -29,9 +61,10 @@ async function context(db: SupabaseClient): Promise<Shared> {
     db.from("chats").select("agent_id, content").eq("role", "owner").gte("created_at", hoursAgo(72)).order("id", { ascending: false }).limit(12),
   ]);
   const agents = new Map(((roster.data ?? []) as Agent[]).map((a) => [a.id, a]));
+  const facts = await freshFacts(db, [...agents.values()], (factsRow.data?.value ?? {}) as Record<string, string>);
   const name = (id: unknown) => agents.get(String(id))?.name ?? String(id);
   return {
-    db, agents, name, today: cairo().date, facts: (factsRow.data?.value ?? {}) as Record<string, string>,
+    db, agents, name, today: cairo().date, facts,
     directives: (notes.data ?? []).map((c) => `- (لـ${name(c.agent_id)}) ${line(c.content, 220)}`).join("\n"),
   };
 }
@@ -55,13 +88,13 @@ async function plan(ctx: Shared, t: Task): Promise<{ action: string; args: Json;
     `الأدوات:\n${catalog()}\n\nالمطلوب من ${ctx.name(t.agent_id)}: ${t.title}\n${clip(t.details, 1200)}\n\n{"action": "كود الأداة أو فاضي", "args": {}, "blocker": "لو فاضي: إيه الناقص عشان ده يتعمل، ومين يقدر يوفّره، في جملة"}`,
     { tier: "decide", effort: "medium", max: 500 });
   const action = String(out.action ?? "");
-  return { action: TOOLS[action] || action === "site_change" ? action : "", args: (out.args && typeof out.args === "object" ? out.args : {}) as Json, blocker: line(out.blocker, 300) };
+  return { action: TOOLS[action] ? action : "", args: (out.args && typeof out.args === "object" ? out.args : {}) as Json, blocker: line(out.blocker, 300) };
 }
 
 async function nextTask(ctx: Shared): Promise<string | null> {
-  await ctx.db.from("tasks").update({ status: "todo" }).eq("status", "doing").neq("action", "site_change").lt("updated_at", hoursAgo(0.3));
+  await ctx.db.from("tasks").update({ status: "todo" }).eq("status", "doing").lt("updated_at", hoursAgo(0.3));
   const { data } = await ctx.db.from("tasks").select("id, agent_id, title, details, action, args, source").eq("status", "todo")
-    .or("action.is.null,action.neq.site_change").or(`due_date.is.null,due_date.lte.${ctx.today}`).order("id").limit(30);
+    .or(`due_date.is.null,due_date.lte.${ctx.today}`).order("id").limit(30);
   const tasks = (data ?? []) as Task[];
   const t = tasks.find((x) => x.source === "chairman") ?? tasks[0];
   if (!t) return null;
@@ -78,11 +111,8 @@ async function nextTask(ctx: Shared): Promise<string | null> {
       const p = await plan(ctx, t);
       if (!p.action) return await block(p.blocker || "مفيش أداة عندنا تعملها.");
       t.action = p.action;
-      t.args = p.action === "write_document" ? { title: t.title, details: t.details, ...p.args } : p.args;
-      if (p.action === "site_change") {
-        await ctx.db.from("tasks").update({ status: "todo", action: "site_change", agent_id: SITE_CHANGE.agent, args: { ...p.args, request: line(p.args.request ?? `${t.title}. ${t.details ?? ""}`, 1200) } }).eq("id", t.id);
-        return `task ${t.id}: site_change queued`;
-      }
+      t.args = p.action === "write_document" ? { title: t.title, details: t.details, ...p.args }
+        : p.action === "make_design" ? { request: `${t.title}. ${t.details ?? ""}`, ...p.args } : p.args;
       await ctx.db.from("tasks").update({ action: t.action, args: t.args }).eq("id", t.id);
     }
     const out = await runTool(ctx, t.action, t.args ?? {}, t.agent_id, t.id);
@@ -203,23 +233,25 @@ async function meetingStep(ctx: Shared, kind: "morning" | "evening"): Promise<st
     `${label}:\n${clip(transcript, 4500)}\n\nتوجيهات رئيس مجلس الإدارة:\n${ctx.directives || "مفيش جديد"}\n\nأفكار:\n${(ideas ?? []).map((p) => `#${p.id} ${ctx.name(p.agent_id)}: ${line(p.idea, 250)}`).join("\n") || "مفيش"}\n` +
       `مفتوح دلوقتي:\n${open.map((t) => `- ${line(t.title, 100)}`).join("\n") || "مفيش"}\n\nالأدوات (الفحوصات والبحث والكتابة شغالين لوحدهم في مواعيدهم، ماتوزعهمش تاني):\n${catalog()}\n\n` +
       "الحاجات اللي محتاجة رئيس مجلس الإدارة نفسه (زي مكالمة عميل) مش مهمة لحد في الفريق: اذكرها في say بس، وهي متسجلة عنده.\nsay: ملخص بالفصحى البسيطة في 3 لـ 5 جمل: أهم اللي حصل، والقرار.\nideas: [{\"id\", \"approve\", \"reason\"}] اقبل المفيد اللي له أداة بس.\n" +
-      "tasks: 3 بالكتير، كل واحدة بأداة من القايمة: [{\"action\", \"agent_id\", \"title\", \"args\", \"due\": \"today\" أو \"tomorrow\"}]. في site_change اكتب في args.request التعديل بالتفصيل. لو مفيش حاجة مفيدة سيبها فاضية.\n" +
+      "tasks: 3 بالكتير، كل واحدة بأداة من القايمة: [{\"action\", \"agent_id\", \"title\", \"args\", \"due\": \"today\" أو \"tomorrow\"}]. محدش في الفريق بيعدّل كود الموقع: أي فكرة لشكل الموقع بتتعمل make_design، واكتب في args.request التصميم المطلوب بالتفصيل. لو مفيش حاجة مفيدة سيبها فاضية.\n" +
       '{"say": "...", "ideas": [], "tasks": []}', { tier: "decide", effort: "high", max: 1100 });
   for (const d of list(decision.ideas)) {
     if ((ideas ?? []).some((p) => p.id === Number(d.id))) await db.from("proposals").update({ status: d.approve === true ? "approved" : "rejected", ceo_reason: line(d.reason, 500) || null }).eq("id", Number(d.id));
   }
   const { data: recent } = await db.from("tasks").select("title").gte("created_at", hoursAgo(24 * 14)).not("action", "is", null).limit(200);
+  const { count: designs } = await db.from("approvals").select("id", { count: "exact", head: true }).eq("kind", "design").eq("status", "pending");
   let added = 0;
   for (const t of list(decision.tasks).slice(0, 3)) {
-    const action = String(t.action), tool = action === "site_change" ? SITE_CHANGE : TOOLS[action];
+    const action = String(t.action), tool = TOOLS[action];
     const title = line(t.title, 300);
     // الشغل الثابت بيتعمل لوحده في ميعاده: لو اتسجل مهمة كان بيبان «خلصت» من غير أي فرق
-    if (action !== "site_change" && TOOLS[action]?.everyHours && !(action === "scan_city" && (t.args as Json | undefined)?.city)) continue;
+    if (TOOLS[action]?.everyHours && !(action === "scan_city" && (t.args as Json | undefined)?.city)) continue;
     if (!tool || !title || (recent ?? []).some((r) => similar(r.title, title) > 0.7)) continue;
+    if (action === "make_design" && (designs ?? 0) >= 3) continue; // لسه فيه تصميمات ماتشافتش
     const agent = tool.agent === "*" ? (ctx.agents.has(String(t.agent_id)) ? String(t.agent_id) : "ceo") : tool.agent;
     const args = { ...((t.args && typeof t.args === "object" ? t.args : {}) as Json) };
     if (action === "write_document") args.title ??= title;
-    if (action === "site_change") args.request = line(args.request ?? title, 1200);
+    if (action === "make_design") args.request = line(args.request ?? title, 1200);
     const { error } = await db.from("tasks").insert({ agent_id: agent, meeting_id: meeting.id, title, details: `من ${label}.`, status: "todo", action, args, due_date: dueDate(t.due, ctx.today) });
     if (!error) added++;
   }
@@ -265,8 +297,8 @@ Deno.serve(async (req) => {
     const ctx = await context(db);
     const daytime = now.hour >= DAY_START && now.hour < DAY_END;
     const kind = now.hour >= EVENING ? "evening" as const : "morning" as const;
-    let step: string | null = null;
-    if (daytime) {
+    let step: string | null = await newCustomer(ctx);
+    if (daytime && !step) {
       try {
         const m = await meetingStep(ctx, kind);
         if (m !== "done") step = `${kind}: ${m}`;
