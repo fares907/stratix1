@@ -1,6 +1,6 @@
 // أدوات الفريق: كل أداة بتعمل حاجة حقيقية وترجّع دليلها. مفيش أداة بترجع «كلام».
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
-import { type Agent, type Json, clip, hoursAgo, line, llm, similar } from "./shared.ts";
+import { type Agent, type Json, ModelsBusy, clip, hoursAgo, line, llm, similar } from "./shared.ts";
 import {
   CITIES, REQUIRED_HEADERS, auditHtml, badMessage, leadsFrom, lockPackages, mobile, overpassQuery, waitingBookings, type PageFinding,
 } from "./logic.ts";
@@ -132,9 +132,11 @@ async function writeMessage(ctx: Ctx, args: Json): Promise<Outcome> {
   query = args.lead_id ? query.eq("id", Number(args.lead_id)) : query.eq("status", "qualified");
   const { data: leads } = await query.order("priority", { ascending: false }).order("id").limit(300);
   // محل رسالته ماعدّتش المراجعة النهارده: ندخل على اللي بعده بدل ما نفضل واقفين عنده
-  const { data: stuck } = await ctx.db.from("work_log").select("evidence").eq("action", "write_message").eq("ok", false).gte("created_at", hoursAgo(24)).limit(60);
+  const { data: stuck } = await ctx.db.from("work_log").select("evidence").eq("action", "write_message").eq("ok", false).gte("created_at", hoursAgo(24)).order("id", { ascending: false }).limit(100);
   const skip = new Set((stuck ?? []).map((s) => Number((s.evidence as Json).lead_id)));
-  let lead = (leads ?? []).find((l) => (args.lead_id || (!has.has(l.id) && !skip.has(l.id))) && mobile(l.phone));
+  // لو الموديلات خلصت في نص الشغل، بنكمّل من نفس المسودة بدل ما نبدأ من الأول
+  const saved = ((stuck?.[0]?.evidence ?? {}) as Json).draft as { lead_id: number; body: string } | undefined;
+  let lead = (saved && !args.lead_id && !has.has(saved.lead_id) ? (leads ?? []).find((l) => l.id === saved.lead_id && mobile(l.phone)) : undefined) ?? (leads ?? []).find((l) => (args.lead_id || (!has.has(l.id) && !skip.has(l.id))) && mobile(l.phone));
   let followUp = false;
   if (!lead) {
     // متابعة واحدة بس للي اتبعتله من 4 أيام لشهر ومردّش
@@ -160,19 +162,28 @@ async function writeMessage(ctx: Ctx, args: Json): Promise<Outcome> {
     `المؤكد بس: مالقيناش له موقع مسجّل على الخريطة.${lead.social_url ? " وعنده صفحة سوشيال." : ""}\n` +
     (old.length ? `رسايل سابقة (ماتقلّديش جملها):\n${old.map((o) => `- ${line(o, 160)}`).join("\n")}\n` : "") +
     'ردي بـ JSON: {"message": "نص الرسالة بسطورها"}';
-  let body = "", why = "";
-  for (let i = 0; i < 3; i++) {
-    const out = await llm(ctx.db, "writer", system, ask + (why ? `\n\nالمحاولة اللي فاتت اترفضت: ${why}. صلّحيها:\n${body}` : ""), { max: 600 });
-    body = clip(out.message, 900).replace(/[*_#`]/g, "");
-    why = badMessage(body, lead.name) ?? (old.some((o) => similar(o, body) > 0.75) ? "شبه رسالة اتبعتت قبل كده" : "");
-    if (!why && i < 2) {
-      // سلمى بتراجع زي صاحب المحل ما هيقراها
-      const verdict = await llm(ctx.db, "critic",
-        "انتي سلمى، بتراجعي رسايل المبيعات قبل ما تطلع. دققي في: عربي مكسور أو كلمة غلط، معلومة متألفة عن المكان، كلام إعلانات محفوظ، فايدة مش مناسبة للنشاط. ردي بـ JSON بس.",
-        `المكان: ${lead.name} (${lead.category})\nالرسالة:\n${body}\n\n{"ok": true أو false, "problem": "المشكلة في جملة أو فاضي"}`, { max: 200, effort: "low" });
-      if (verdict.ok === false && line(verdict.problem, 200)) { why = line(verdict.problem, 200); continue; }
+  const check = (text: string) => badMessage(text, lead!.name) ?? (old.some((o) => similar(o, text) > 0.75) ? "شبه رسالة اتبعتت قبل كده" : "");
+  const tidy = (text: unknown) => clip(text, 900).replace(/[*_#`]/g, "");
+  let body = saved && saved.lead_id === lead.id ? saved.body : "", why = body ? check(body) : "لسه ماتكتبتش";
+  try {
+    for (let i = 0; i < 2 && why; i++) {
+      body = tidy((await llm(ctx.db, "writer", system, ask + (body ? `\n\nالمحاولة اللي فاتت اترفضت: ${why}. صلّحيها:\n${body}` : ""), { max: 600 })).message);
+      why = check(body);
     }
-    if (!why) break;
+    if (!why) {
+      // سلمى بتراجع زي صاحب المحل ما هيقراها، وبتصلّح بنفسها في نفس الخطوة
+      const verdict = await llm(ctx.db, "critic",
+        "انتي سلمى، بتراجعي رسايل المبيعات قبل ما تطلع. دققي في: عربي مكسور أو كلمة غلط، معلومة متألفة عن المكان، كلام إعلانات محفوظ، فايدة مش مناسبة للنشاط. لو فيها مشكلة صلّحيها بنفسك بأقل تغيير. ردي بـ JSON بس.\nالقواعد اللي الرسالة ماشية عليها:\n" + system,
+        `المكان: ${lead.name} (${lead.category})\nالرسالة:\n${body}\n\n{"ok": true أو false, "problem": "المشكلة في جملة أو فاضي", "fixed": "الرسالة كاملة بعد التصليح لو ok بـ false"}`, { max: 700, effort: "low" });
+      if (verdict.ok !== true) {
+        const fixed = tidy(verdict.fixed);
+        why = fixed ? check(fixed) : line(verdict.problem, 200) || "المراجعة ماكملتش";
+        if (!why) body = fixed;
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof ModelsBusy)) throw e;
+    return { ok: false, changed: false, summary: `الحد المجاني للموديلات خلص مؤقتًا، ورسالة ${lead.name} هتكمل لما يرجع.`, evidence: { busy: true, ...(body && !why ? { draft: { lead_id: lead.id, body } } : {}) } };
   }
   if (why) return { ok: false, changed: false, summary: `رسالة ${lead.name} ماعدّتش المراجعة (${why})، هحاول تاني بعدين.`, evidence: { lead_id: lead.id, why } };
   const { error } = await ctx.db.from("outreach_messages").insert({
@@ -405,7 +416,7 @@ export async function runTool(ctx: Ctx, action: string, args: Json, by?: string,
   if (tool.needs && !(agent.tools ?? []).some((t) => t === tool.needs || t === "read_all")) return { ok: false, changed: false, summary: `${agent.name} مش معاه صلاحية للحاجة دي.` };
   let out: Outcome;
   try { out = await tool.run(ctx, { ...args, _agent: who }); }
-  catch (e) { out = { ok: false, changed: false, summary: `${tool.what}: ماكملتش (${line((e as Error).message, 160)}).` }; }
+  catch (e) { out = { ok: false, changed: false, summary: `${tool.what}: ماكملتش (${line((e as Error).message, 160)}).`, evidence: { busy: e instanceof ModelsBusy } }; }
   await ctx.db.from("work_log").insert({ agent_id: who, action, ok: out.ok, changed: out.changed, summary: line(out.summary, 1200), evidence: out.evidence ?? {}, task_id: taskId });
   return out;
 }
