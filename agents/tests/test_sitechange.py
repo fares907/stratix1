@@ -113,3 +113,8 @@ def test_reviewer_sends_an_unreadable_change_back(root, monkeypatch):
     assert "white" not in out["edits"][0]["content"]
     assert [a for a, _ in asked] == ["developer", "developer", "reviewer", "developer", "reviewer"]
     assert "نص أبيض على أبيض" in asked[3][1]
+
+
+@pytest.mark.parametrize("cls,bad", [("bg-white/80", 1), ("bg-white", 1), ("text-slate-600", 1), ("bg-blue-600", 1), ("bg-white/5", 0), ("text-white/75", 0), ("text-white", 0)])
+def test_off_brand_colours_are_caught_without_a_model(cls, bad):
+    assert bool(sc._OFF_BRAND.findall(f'<p className="{cls} p-4">')) == bool(bad)
