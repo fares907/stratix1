@@ -25,13 +25,20 @@ export async function raiseNeed(ctx: Ctx, agentId: string, key: string, summary:
   const { data: before } = await ctx.db.from("approvals").select("id, status, created_at").eq("kind", "need").eq("payload->>key", key)
     .order("id", { ascending: false }).limit(1);
   const last = before?.[0];
-  if (last && (last.status === "pending" || Date.parse(last.created_at) > Date.now() - 7 * 86_400_000)) return false;
+  // اللي اتحل لوحده (executed) ورجع تاني مشكلة جديدة ولازم تتقال
+  if (last && (last.status === "pending" || (last.status !== "executed" && Date.parse(last.created_at) > Date.now() - 7 * 86_400_000))) return false;
   const { error } = await ctx.db.from("approvals").insert({ agent_id: agentId, kind: "need", summary: line(summary, 300), payload: { key, details: clip(details, 1500) }, reasons: [] });
   return !error;
 }
 const closeNeed = (ctx: Ctx, key: string) =>
   ctx.db.from("approvals").update({ status: "executed", decision_note: "اتحلّت", decided_at: new Date().toISOString() })
     .eq("kind", "need").eq("status", "pending").eq("payload->>key", key);
+
+/** بيقفل كل احتياج مفتوح من نوع معين ماعدا اللي لسه قايم */
+async function closeSolved(ctx: Ctx, prefix: string, stillOpen: (key: string) => boolean) {
+  const { data } = await ctx.db.from("approvals").select("payload").eq("kind", "need").eq("status", "pending").like("payload->>key", `${prefix}%`);
+  for (const n of data ?? []) { const key = String((n.payload as Json).key); if (!stillOpen(key)) await closeNeed(ctx, key); }
+}
 
 // ── المبيعات ─────────────────────────────────────────────
 /** بيضيف اللي مش عندنا ومطلبش مانكلموش، ويرجّع اللي اتضاف */
@@ -211,7 +218,9 @@ async function pipeline(ctx: Ctx): Promise<Outcome> {
 }
 
 async function customers(ctx: Ctx): Promise<Outcome> {
-  const waiting = waitingBookings(ctx.facts.projects ?? ctx.facts.support ?? "", ctx.today);
+  const bookings = ctx.facts.projects ?? ctx.facts.support ?? "";
+  const waiting = waitingBookings(bookings, ctx.today);
+  if (bookings) await closeSolved(ctx, "booking:", (key) => waiting.some((b) => key === `booking:${b.id}`));
   let raised = 0;
   for (const b of waiting) {
     if (await raiseNeed(ctx, "support", `booking:${b.id}`, `عميل حجز من الموقع ولسه محدش كلّمه: ${b.name} (${b.id}) من ${b.days} يوم`,
@@ -244,7 +253,9 @@ async function checkSite(ctx: Ctx): Promise<Outcome> {
   const avg = Math.round(pages.reduce((n, p) => n + Number(p.ms), 0) / pages.length);
   await ctx.db.from("site_checks").insert({ kind: "quick", ok: !bad.length, details: pages.map((p) => ({ owner: "uptime", severity: p.ok ? "ok" : "critical", text: `${p.path}: ${p.status} في ${p.ms} مللي ثانية` })) });
   const down = pages.filter((p) => !p.ok).map((p) => p.path);
-  if (down.length) await raiseNeed(ctx, "uptime", `down:${down.join(",")}`, `فيه مشكلة في الموقع: ${bad.join("، ")}`);
+  const downKey = `down:${down.join(",")}`;
+  await closeSolved(ctx, "down:", (key) => down.length > 0 && key === downKey);
+  if (down.length) await raiseNeed(ctx, "uptime", downKey, `فيه مشكلة في الموقع: ${bad.join("، ")}`);
   return bad.length
     ? { ok: true, changed: true, summary: `دخلت على ${pages.length} صفحات في الموقع ولقيت: ${bad.join("، ")}.`, evidence: { pages } }
     : { ok: true, changed: false, summary: `دخلت على ${pages.length} صفحات في الموقع وكلها شغالة، متوسط الرد ${avg} مللي ثانية.`, evidence: { pages, avg } };
@@ -283,7 +294,7 @@ async function checkSecurity(ctx: Ctx): Promise<Outcome> {
   } else bad.push("ماقدرتش أقرا قايمة المكتبات");
   await ctx.db.from("site_checks").insert({ kind: "full", ok: !bad.length, details: [...bad.map((t) => ({ owner: "security", severity: "critical", text: t })), ...good.map((t) => ({ owner: "security", severity: "ok", text: t }))] });
   if (exposed.length || vulnerable.length) await raiseNeed(ctx, "security", vulnerable.length ? "vulnerable-packages" : "exposed-files", bad.join("؛ "), JSON.stringify(vulnerable.slice(0, 20)));
-  else await closeNeed(ctx, "vulnerable-packages");
+  else { await closeNeed(ctx, "vulnerable-packages"); await closeNeed(ctx, "exposed-files"); }
   return { ok: true, changed: bad.length > 0, summary: bad.length ? `فحصت أمان الموقع ولقيت: ${bad.join("؛ ")}.` : `فحصت أمان الموقع: ${good.join("، ")}.`, evidence: { bad, good, vulnerable, packages: packages.length } };
 }
 
@@ -315,6 +326,8 @@ async function checkCode(ctx: Ctx): Promise<Outcome> {
   const broken = main.filter((r) => r.conclusion === "failure").map((r) => String(r.name));
   const failing = rows.filter((r) => (r.failed as unknown[]).length), ready = rows.filter((r) => !(r.failed as unknown[]).length && !r.pending);
   let raised = false;
+  // تعديلات أحمد (merge:agents/...) بتتقفل من زرارها، والباقي بيتقفل لما الـ PR يتقفل
+  await closeSolved(ctx, "merge:", (key) => !/^merge:\d+$/.test(key) || pulls.some((p) => key === `merge:${p.number}`));
   for (const r of ready.filter((r) => Number(r.days) >= 1)) raised = await raiseNeed(ctx, "reviewer", `merge:${r.number}`, `تعديل جاهز على الموقع مستني موافقتك: ${r.title}`, String(r.url)) || raised;
   const parts = [
     broken.length ? `الاختبارات على النسخة الأساسية واقعة (${broken.join("، ")})` : "الاختبارات على النسخة الأساسية ناجحة",
