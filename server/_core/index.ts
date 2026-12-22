@@ -9,7 +9,7 @@ import { createAgentsFactsHandler } from "../agentsFacts";
 import { serveStatic, setupVite } from "./vite";
 import { createSecurityHeaders } from "./securityHeaders";
 import { assertProductionSecrets } from "./env";
-import { API_RATE_LIMIT, STATIC_RATE_LIMIT, createRateLimiter } from "./rateLimit";
+import { API_RATE_LIMIT, MAX_API_BATCH, STATIC_RATE_LIMIT, createRateLimiter } from "./rateLimit";
 import { requireCloudflareOrigin } from "./origin";
 import { getMaintenance, maintenanceGate } from "../maintenance";
 import { createHealthHandler } from "../health";
@@ -18,11 +18,7 @@ import { countViews, flushTraffic, startTrafficFlush } from "../traffic";
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
-    startTrafficFlush();
-  // Know the maintenance flag before the first visitor asks for a page.
-  void getMaintenance();
-
-  server.listen(port, () => {
+    server.listen(port, () => {
       server.close(() => resolve(true));
     });
     server.on("error", () => resolve(false));
@@ -64,6 +60,9 @@ async function startServer() {
     createExpressMiddleware({
       router: appRouter,
       createContext,
+      // One HTTP request counts once in the limiter above, whatever it carries. Without a
+      // cap a single request could smuggle in thousands of calls and drain the database pool.
+      maxBatchSize: MAX_API_BATCH,
     })
   );
   // Read-only company numbers for the AI agents team (GitHub OIDC only; see agentsFacts.ts).

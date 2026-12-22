@@ -19,10 +19,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import VisitorsPanel from "@/components/admin/VisitorsPanel";
 import { trpc } from "@/lib/trpc";
 import type { inferRouterOutputs } from "@trpc/server";
 import {
   BadgeCheck,
+  ChartColumn,
   CalendarClock,
   CheckCircle2,
   ChevronLeft,
@@ -72,6 +74,8 @@ const T = {
     finance: "الحسابات",
     invoices: "الفواتير",
     navBookings: "الحجوزات",
+    navVisitors: "الزوار",
+    visitorsSub: "كام واحد بيدخل الموقع، وجاي منين.",
     navFinance: "الحسابات",
     navInvoices: "الفواتير",
     password: "كلمة السر",
@@ -215,6 +219,8 @@ const T = {
     finance: "Finance",
     invoices: "Invoices",
     navBookings: "Bookings",
+    navVisitors: "Visitors",
+    visitorsSub: "How many people visit the site, and where from.",
     navFinance: "Finance",
     navInvoices: "Invoices",
     password: "Password",
@@ -355,7 +361,7 @@ type Dict = (typeof T)[Lang];
 
 const PAGE_SIZE = 20;
 const LEDGER_PAGE_SIZE = 20;
-type Section = "bookings" | "leads" | "finance" | "invoices";
+type Section = "bookings" | "leads" | "finance" | "invoices" | "visitors";
 
 function useAdminPrefs() {
   const [lang, setLang] = useState<Lang>(() =>
@@ -1937,13 +1943,14 @@ function LeadsPanel({ t, lang }: { t: Dict; lang: Lang }) {
 
 const navItems: Array<{
   id: Section;
-  labelKey: "navBookings" | "navLeads" | "navFinance" | "navInvoices";
+  labelKey: "navBookings" | "navLeads" | "navFinance" | "navInvoices" | "navVisitors";
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: "bookings", labelKey: "navBookings", icon: ClipboardList },
   { id: "leads", labelKey: "navLeads", icon: MessagesSquare },
   { id: "finance", labelKey: "navFinance", icon: Wallet },
   { id: "invoices", labelKey: "navInvoices", icon: Receipt },
+  { id: "visitors", labelKey: "navVisitors", icon: ChartColumn },
 ];
 
 // زرار الصيانة: بيقفل الموقع على الزوار بصفحة «بنطوّر الموقع»، ولوحة التحكم ولوحة الموظفين شغالين عادي.
@@ -2018,6 +2025,7 @@ function DashboardShell({
     leads: { title: t.leadsTitle, sub: t.leadsSub },
     finance: { title: t.finance, sub: t.financeSub },
     invoices: { title: t.invTitle, sub: t.invSubtitle },
+    visitors: { title: t.navVisitors, sub: t.visitorsSub },
   };
 
   return (
@@ -2097,22 +2105,23 @@ function DashboardShell({
           {section === "leads" && <LeadsPanel t={t} lang={lang} />}
           {section === "finance" && <FinancePanel t={t} lang={lang} />}
           {section === "invoices" && <InvoicesPanel t={t} lang={lang} />}
+          {section === "visitors" && <VisitorsPanel lang={lang} />}
         </main>
       </div>
 
       {/* Bottom nav — mobile */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 border-t bg-card grid grid-cols-4">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 border-t bg-card grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
         {navItems.map(item => {
           const active = section === item.id;
           return (
             <button
               key={item.id}
               onClick={() => setSection(item.id)}
-              className={`flex flex-col items-center justify-center gap-1 h-16 text-xs font-medium transition-colors ${
+              className={`flex flex-col items-center justify-center gap-1 h-16 min-w-0 px-0.5 text-[11px] leading-tight text-center font-medium transition-colors ${
                 active ? "text-primary" : "text-muted-foreground"
               }`}
             >
-              <item.icon className="size-5" />
+              <item.icon className="size-5 shrink-0" />
               {t[item.labelKey]}
             </button>
           );

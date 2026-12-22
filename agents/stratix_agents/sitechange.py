@@ -1,0 +1,224 @@
+"""أحمد بيعدّل الموقع بجد: مهمة site_change ← تعديل في الكود ← اختبارات ← Pull Request.
+
+الشغل متقسم على 3 خطوات منفصلة في agents.yml عشان محدش منهم يبقى معاه كل حاجة:
+
+1. propose  (معاها الموديل، ومش معاها كتابة على الريبو): بتاخد أول مهمة وتطلّع change.json
+   فيه تعديلات «دوّر على كذا وحط كذا» في ملفات مسموح بيها بس.
+2. apply    (من غير أي مفاتيح): بتطبّق التعديل وتشغّل فحص الأنواع والاختبارات والـ build.
+3. publish  (معاها كتابة على الريبو، ومابتشغّلش أي كود من الموقع): بتفتح الـ Pull Request.
+
+النشر نفسه (الـ merge) بيفضل قرار رئيس مجلس الإدارة.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .agent import _extract_json
+from .router import AllModelsUnavailable
+from .runtime import Company
+
+ROOT = Path(__file__).resolve().parents[2]
+BRANCH = "agents/site-"
+CSS = "client/src/index.css"
+# صفحات الدفع والأدمن والسيرفر والإعدادات برّا القايمة عن قصد
+FILES = {
+    "client/src/pages/Home.tsx": "الصفحة الرئيسية (كل الأقسام)",
+    "client/src/pages/Track.tsx": "صفحة تتبّع الطلب",
+    "client/src/pages/NotFound.tsx": "صفحة 404",
+    "client/src/lib/translations.ts": "كل نصوص الصفحة الرئيسية بالعربي والإنجليزي",
+    "client/src/components/MobileDock.tsx": "الشريط اللي تحت على الموبايل",
+    "client/src/components/SplashScreen.tsx": "شاشة البداية",
+    CSS: "كل تنسيقات الموقع (الألوان والمسافات والأحجام)",
+}
+MAX_EDITS, MAX_CHARS, WINDOW = 8, 6000, 13_000
+# حاجات مالهاش مكان في تعديل شكل أو كلام، مهما كان الطلب
+_BANNED = re.compile(
+    r"<script|<iframe|dangerouslySetInnerHTML|\beval\b|new Function|\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|"
+    r"document\.|localStorage|sessionStorage|process\.env|import\.meta|javascript:|@import|expression\(|\bimport\s*\(|\brequire\s*\(", re.I)
+# الأرقام واللينكات والإيميلات مابتتغيّرش من هنا: غلطة فيها بتودّي العميل لحد تاني
+_CONTACT = re.compile(r"https?://[^\s\"'`)]+|//[\w-]+\.[a-z]{2,}[^\s\"'`)]*|[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d ]{8,}\d|wa\.me[^\s\"'`)]*", re.I)
+
+
+class BadChange(ValueError):
+    pass
+
+
+def validate(change: dict, root: Path = ROOT) -> dict[str, str]:
+    """بيتأكد إن التعديل في الحدود، ويرجّع الملفات بعد التعديل (من غير ما يكتبها)."""
+    edits = change.get("edits")
+    if not isinstance(edits, list) or not 0 < len(edits) <= MAX_EDITS:
+        raise BadChange(f"لازم من 1 لـ {MAX_EDITS} تعديلات")
+    files: dict[str, str] = {}
+    size = 0
+    for e in edits:
+        path, find, replace = (e.get(k) if isinstance(e, dict) else None for k in ("file", "find", "replace"))
+        if path not in FILES:
+            raise BadChange(f"الملف {path} مش مسموح بتعديله")
+        if not isinstance(find, str) or not isinstance(replace, str):
+            raise BadChange("كل تعديل لازم فيه find و replace")
+        size += len(find) + len(replace)
+        added = _BANNED.search(replace)
+        if added and added.group(0) not in find:
+            raise BadChange(f"مش مسموح بـ {added.group(0)}")
+        if sorted(_CONTACT.findall(find)) != sorted(_CONTACT.findall(replace)):
+            raise BadChange("مش مسموح بتغيير رقم أو لينك أو إيميل")
+        text = files.get(path) or (root / path).read_text(encoding="utf-8")
+        if not find:
+            if path != CSS:
+                raise BadChange("find فاضي مسموح بس لإضافة CSS في آخر index.css")
+            files[path] = text.rstrip("\n") + "\n\n" + replace.strip("\n") + "\n"
+            continue
+        if text.count(find) != 1:
+            raise BadChange(f"النص ده موجود {text.count(find)} مرة في {path}، ولازم مرة واحدة: {find[:80]!r}")
+        files[path] = text.replace(find, replace, 1)
+    if size > MAX_CHARS:
+        raise BadChange("التعديل كبير زيادة، قسّمه")
+    if all((root / p).read_text(encoding="utf-8") == t for p, t in files.items()):
+        raise BadChange("التعديل مابيغيّرش حاجة")
+    return files
+
+
+def excerpt(text: str, terms: list[str], limit: int) -> str:
+    """الملف كله لو صغير، أو الأجزاء اللي حوالين كلمات البحث."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    keep: set[int] = set()
+    for term in [t for t in terms if len(t) > 2]:
+        for hit in [i for i, l in enumerate(lines) if term.lower() in l.lower()][:4]:
+            keep.update(range(max(0, hit - 12), min(len(lines), hit + 22)))
+    out, last = [], -1
+    for i in sorted(keep):
+        if i != last + 1:
+            out.append("…")
+        out.append(lines[i])
+        last = i
+        if sum(map(len, out)) > limit:
+            break
+    return "\n".join(out) or "\n".join(lines[:80])
+
+
+def _ask(company: Company, system: str, user: str) -> dict:
+    row = company.store.select("agents", id="developer")[0]
+    done = company.router.complete(
+        "developer", [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        chain=["groq:big", row.get("primary_model") or "groq:big", row.get("fallback_model") or "groq:big"], temperature=0.2, json_mode=True)
+    try:
+        return _extract_json(done.text)
+    except ValueError:
+        return {}
+
+
+def draft(company: Company, request: str, root: Path = ROOT) -> dict:
+    listing = "\n".join(f"- {p} ({(root / p).stat().st_size} حرف): {d}" for p, d in FILES.items())
+    system = ("انت أحمد، مطوّر موقع STRATIX (React + TypeScript + CSS عادي). الموقع عربي RTL وإنجليزي LTR، غامق، بتدرّج بنفسجي ← وردي ← سماوي"
+              " (var(--gradient))، وأغلب الزوار على الموبايل. رد بـ JSON بس.")
+    where = _ask(company, system, f"الطلب: {request}\n\nالملفات:\n{listing}\n\nأنهي ملفات (2 بالكتير) محتاجة تتعدّل، وإيه الكلمات أو أسماء الـ classes اللي ندوّر عليها فيها؟"
+                 '\n{"files": ["..."], "search": ["...", "..."], "impossible": "لو الطلب مش ممكن من الملفات دي: السبب، غير كده فاضي"}')
+    files = [f for f in where.get("files") or [] if f in FILES][:2]
+    if not files:
+        raise BadChange(str(where.get("impossible") or "الطلب محتاج ملفات برّا المسموح بيها")[:300])
+    terms = [str(t) for t in where.get("search") or []][:8]
+    source = "\n\n".join(f"=== {f}\n{excerpt((root / f).read_text(encoding='utf-8'), terms, WINDOW // len(files))}" for f in files)
+    ask = (f"الطلب: {request}\n\n{source}\n\nاعمل أصغر تعديل يحقق الطلب بالظبط ويبان كويس على الموبايل والكمبيوتر، بالعربي والإنجليزي.\n"
+           "كل تعديل: find نص منسوخ حرفيًا من فوق وموجود مرة واحدة بس، و replace البديل. لإضافة CSS جديد: file=client/src/index.css و find فاضي.\n"
+           "ممنوع تغيّر أرقام أو لينكات أو إيميلات، أو تضيف مكتبات أو سكريبتات. لو غيّرت نص عربي غيّر مقابله الإنجليزي.\n"
+           '{"title": "عنوان قصير بالعربي", "summary": "اتغيّر إيه وليه في جملتين", "edits": [{"file": "", "find": "", "replace": ""}]}')
+    problem = ""
+    for _ in range(3):
+        change = _ask(company, system, ask + (f"\n\nالمحاولة اللي فاتت اترفضت: {problem}" if problem else ""))
+        try:
+            validate(change, root)
+            return {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}
+        except BadChange as exc:
+            problem = str(exc)
+    raise BadChange(problem)
+
+
+def _log(company: Company, task: dict, ok: bool, summary: str, evidence: dict) -> None:
+    company.store.insert("work_log", {"agent_id": "developer", "action": "site_change", "ok": ok, "changed": ok,
+                                      "summary": summary[:1200], "evidence": evidence, "task_id": task["id"]})
+
+
+def _need(company: Company, key: str, summary: str, details: str = "") -> None:
+    if not any((a.get("payload") or {}).get("key") == key for a in company.store.select("approvals", status="pending")):
+        company.store.insert("approvals", {"agent_id": "developer", "kind": "need", "summary": summary[:300],
+                                           "payload": {"key": key, "details": details}, "reasons": []})
+
+
+def propose(company: Company, gh, out: Path, root: Path = ROOT) -> str:
+    dev = company.agent("developer")
+    if dev is None:
+        return "أحمد موقوف"
+    dev.ensure_can_work()
+    dev.require("open_pull_request")
+    if gh and any(p["head"]["ref"].startswith(BRANCH) for p in gh.open_pulls()):
+        return "فيه تعديل سابق لسه مستني قرار رئيس مجلس الإدارة"
+    tasks = [t for t in company.store.select("tasks", action="site_change") if t.get("status") in ("todo", "doing")]
+    tasks.sort(key=lambda t: (t.get("source") != "chairman", t["id"]))
+    if not tasks:
+        return "مفيش تعديل مطلوب"
+    task = tasks[0]
+    request = str((task.get("args") or {}).get("request") or task["title"])[:1200]
+    company.store.update("tasks", {"status": "doing"}, id=task["id"])
+    try:
+        change = draft(company, request, root)
+    except AllModelsUnavailable:
+        company.store.update("tasks", {"status": "todo"}, id=task["id"])
+        return "الموديلات مشغولة، هيتجرّب في التشغيل الجاي"
+    except BadChange as exc:
+        blocked(company, task, f"ماعرفتش أعمل التعديل بأمان: {exc}")
+        return f"وقفت: {exc}"
+    out.write_text(json.dumps({"task_id": task["id"], "request": request, **change}, ensure_ascii=False), encoding="utf-8")
+    return f"جهّزت: {change['title']}"
+
+
+def blocked(company: Company, task: dict, why: str) -> None:
+    company.store.update("tasks", {"status": "blocked", "result": why[:2000]}, id=task["id"])
+    _log(company, task, False, f"«{str(task.get('title'))[:120]}»: {why}", {})
+    _need(company, f"task:{task['id']}", f"تعديل الموقع «{str(task.get('title'))[:120]}» واقف: {why}")
+
+
+def apply(path: Path, root: Path = ROOT) -> list[str]:
+    files = validate(json.loads(path.read_text(encoding="utf-8")), root)
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return list(files)
+
+
+def publish(company: Company, gh, path: Path, verified: bool, run_url: str, root: Path = ROOT) -> str:
+    change = json.loads(path.read_text(encoding="utf-8"))
+    task = (company.store.select("tasks", id=int(change["task_id"])) or [{"id": int(change["task_id"]), "title": change["title"]}])[0]
+    if not verified:
+        blocked(company, task, "التعديل ماعدّاش الاختبارات، فماتنشرش.")
+        return "الاختبارات وقعت"
+    names = apply(path, root)
+    branch = f"{BRANCH}{task['id']}"
+    git = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, text=True)  # noqa: E731
+    git("checkout", "-B", branch)
+    git("add", "--", *names)
+    git("-c", "user.name=stratix-agents", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit", "-m", change["title"], "-m", change["summary"])
+    git("push", "--force", "origin", branch)
+    body = (f"{change['summary']}\n\n**المطلوب:** {change['request']}\n\n"
+            f"اتعمل واتختبر أوتوماتيك (فحص الأنواع، والاختبارات، والـ build): {run_url}\n\nراجع الشكل قبل الـ merge؛ أول ما يتعمل merge بيتنشر.\n\n---\n_من فريق STRATIX (AI agents)._")
+    try:
+        url = gh._post("/pulls", {"title": change["title"], "head": branch, "base": "main", "body": body})["html_url"]
+        what = "Pull Request"
+    except Exception:  # noqa: BLE001 — إعداد «Allow Actions to create pull requests» ممكن يبقى مقفول
+        url, what = f"https://github.com/{gh.repo}/compare/main...{branch}?expand=1", "صفحة فتح الـ Pull Request"
+    company.store.update("tasks", {"status": "done", "result": f"{change['summary']}\n{url}",
+                                   "completed_at": datetime.now(timezone.utc).isoformat()}, id=task["id"])
+    _log(company, task, True, f"عدّلت الموقع: {change['title']}. التعديل عدّى الاختبارات ومستني تنشره.", {"text": change["summary"], "url": url})
+    _need(company, f"merge:{branch}", f"تعديل جاهز على الموقع: {change['title']}", url)
+    return f"{what}: {url}"
+
+
+def out_path() -> Path:
+    return Path(os.environ.get("SITE_CHANGE_OUT", "change.json"))

@@ -34,7 +34,7 @@ export default function MailPage() {
   const [tab, setTab] = useState<"all" | "in" | "whatsapp" | "held">("all");
   const leads = useLive<Lead>("leads", () => supabase().from("leads").select("id, name, phone, email"), 60_000);
   const mail = useLive<Outreach>("outreach_messages", () =>
-    supabase().from("outreach_messages").select("*").order("created_at", { ascending: false }).limit(500),
+    supabase().from("outreach_messages").select("*").neq("status", "superseded").order("created_at", { ascending: false }).limit(500),
   );
   const byId = useMemo(() => new Map(leads.rows.map(l => [l.id, l])), [leads.rows]);
 
@@ -49,8 +49,10 @@ export default function MailPage() {
       t === "in" ? m.direction === "in" : t === "whatsapp" ? m.channel === "whatsapp" && m.status === "draft" : m.status === "held",
     ).length;
 
-  async function markSent(id: number) {
+  async function markSent(id: number, leadId: number) {
     await supabase().from("outreach_messages").update({ status: "sent", sent_at: new Date().toISOString() }).eq("id", id);
+    // المتابعة بعد 4 أيام بتتحسب من هنا
+    await supabase().from("leads").update({ status: "contacted" }).eq("id", leadId).in("status", ["new", "qualified"]);
   }
 
   return (
@@ -90,7 +92,7 @@ export default function MailPage() {
                 <a className="btn" href={`https://wa.me/${wa}?text=${encodeURIComponent(m.body)}`} target="_blank" rel="noreferrer">
                   افتح في واتساب
                 </a>
-                <button onClick={() => markSent(m.id)}>بعتّها ✓</button>
+                <button onClick={() => markSent(m.id, m.lead_id)}>بعتّها ✓</button>
               </div>
             )}
           </div>

@@ -70,12 +70,15 @@ def file_issues(company: Company, gh: GitHub, problems: list) -> int:
     if dev is None or not problems:
         return 0
     dev.require("read_repo")
-    existing = gh.open_issue_titles()
+    # نفس المشكلة برقم مختلف («3100 مللي ثانية» و«3400») هي هي
+    same = lambda t: "".join(ch for ch in t if not ch.isdigit())  # noqa: E731
+    existing = {same(t) for t in gh.open_issue_titles()}
     made = 0
     for finding in problems:
         title = f"[{finding.owner}] {finding.text}"[:120]
-        if title in existing:
+        if same(title) in existing:
             continue
+        existing.add(same(title))
         try:
             plan = dev.think(
                 f"فريق الموقع لقى المشكلة دي في موقع STRATIX (Express + React على Railway):\n{finding.text}\n"

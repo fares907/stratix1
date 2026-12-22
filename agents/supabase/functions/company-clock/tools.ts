@@ -42,17 +42,18 @@ async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   const asked = Object.keys(CITIES).find((c) => c === String(args.city ?? "").trim());
   // المدينة اللي محدش دوّر فيها، وبعدها الأقدم
   const city = asked ?? Object.keys(CITIES).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0))[0];
-  let elements: unknown = null, tried = "";
-  for (const url of ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]) {
+  let elements: unknown = null;
+  const tries: string[] = [];
+  for (const url of ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
     try {
       const res = await get(url, { method: "POST", body: new URLSearchParams({ data: overpassQuery(CITIES[city]) }) }, 28_000);
       const text = await res.text();
       // السيرفر المزحوم بيرد بصفحة HTML ومعاها 200: ده مش «مفيش نتايج»
       if (res.ok && text.trimStart().startsWith("{")) { elements = JSON.parse(text).elements; break; }
-      tried = `${new URL(url).host}: ${res.status}`;
-    } catch (e) { tried = `${new URL(url).host}: ${(e as Error).name}`; }
+      tries.push(`${new URL(url).host}: ${res.ok ? "رد بصفحة خطأ" : res.status}`);
+    } catch (e) { tries.push(`${new URL(url).host}: ${(e as Error).name}`); }
   }
-  if (!Array.isArray(elements)) return { ok: false, changed: false, summary: `سيرفرات الخريطة مزحومة (${tried})، هجرّب ${city} تاني.`, evidence: { city, tried } };
+  if (!Array.isArray(elements)) return { ok: false, changed: false, summary: `سيرفرات الخريطة الأربعة مش بترد دلوقتي، هجرّب ${city} تاني بعد شوية.`, evidence: { city, names: tries } };
   const leads = leadsFrom(elements, city);
   const { data: known } = await ctx.db.from("leads").select("osm_id, phone");
   const ids = new Set((known ?? []).map((k) => k.osm_id)), phones = new Set((known ?? []).map((k) => mobile(k.phone)).filter(Boolean));
@@ -197,7 +198,7 @@ async function checkSite(ctx: Ctx): Promise<Outcome> {
         const res = await get(SITE + path, {}, 8_000);
         const text = await res.text();
         ms = Date.now() - started; status = res.status;
-        ok = res.ok && (path.startsWith("/api") || path.endsWith(".xml") || text.includes("STRATIX"));
+        ok = path === "/api/health" ? text.includes('"ok":true') : res.ok && (path.endsWith(".xml") ? text.includes("<urlset") : text.includes("STRATIX"));
       } catch { ms = Date.now() - started; status = 0; }
     }
     pages.push({ path, status, ms, ok });

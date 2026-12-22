@@ -34,7 +34,7 @@ on:
       run:
         description: "أنهي تشغيل"
         type: choice
-        options: [morning, evening, inbox, sales, report, probe]
+        options: [morning, evening, inbox, sales, report, probe, sitechange]
         default: morning
 
 permissions:
@@ -90,6 +90,8 @@ jobs:
       - run: pnpm audit --audit-level high
 
   run:
+    outputs:
+      change: ${{ steps.change.outputs.ready }}
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -118,6 +120,7 @@ jobs:
       SITE_DATABASE_URL: ${{ secrets.SITE_DATABASE_URL }}
       AGENTS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SITE_AUDIT_JSON: ${{ github.workspace }}/audit.json
+      SITE_CHANGE_OUT: ${{ github.workspace }}/change.json
     steps:
       - name: Pick the run
         id: pick
@@ -164,3 +167,80 @@ jobs:
         run: python -m stratix_agents seed
       - if: steps.pick.outputs.ready == 'true'
         run: python -m stratix_agents ${{ steps.pick.outputs.run }}
+      # أحمد: أول تعديل مطلوب على الموقع (من رئيس مجلس الإدارة أو من الاجتماع) بيتجهّز هنا
+      - if: steps.pick.outputs.run == 'morning' || steps.pick.outputs.run == 'inbox'
+        continue-on-error: true
+        run: python -m stratix_agents sitechange
+      - id: change
+        working-directory: .
+        run: if [ -s change.json ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.change.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-change
+          path: change.json
+          retention-days: 3
+
+  # التعديل بيتختبر هنا من غير أي مفاتيح ولا صلاحية كتابة: لو الكود فيه حاجة غلط مايوصلش لحاجة
+  site-verify:
+    needs: run
+    if: needs.run.outputs.change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SITE_CHANGE_OUT: ${{ github.workspace }}/change/change.json
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site-change
+          path: change
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m stratix_agents sitechange-apply
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - working-directory: .
+        run: pnpm install --frozen-lockfile
+      - working-directory: .
+        run: pnpm check
+      - working-directory: .
+        run: pnpm test
+      - working-directory: .
+        run: pnpm build
+
+  # الكتابة على الريبو هنا بس، والجزء ده مابيشغّلش أي كود من التعديل. الـ merge بيفضل قرار رئيس مجلس الإدارة.
+  site-publish:
+    needs: [run, site-verify]
+    if: always() && needs.run.outputs.change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # فرع agents/site-* بس
+      pull-requests: write
+      id-token: write        # يحدّث حالة المهمة
+    env:
+      SUPABASE_GATEWAY_URL: https://frpqnfygixxolvpseqox.supabase.co/functions/v1/agents-gateway
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SITE_CHANGE_OUT: ${{ github.workspace }}/change/change.json
+      VERIFIED: ${{ needs.site-verify.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: site-change
+          path: change
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m stratix_agents sitechange-publish

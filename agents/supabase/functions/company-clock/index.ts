@@ -107,8 +107,8 @@ async function nextRoutine(ctx: Shared, daytime: boolean): Promise<string | null
   const last = await Promise.all(names.map(async (k) => {
     const { data } = await ctx.db.from("work_log").select("ok, created_at").eq("action", k).order("id", { ascending: false }).limit(1);
     const row = data?.[0];
-    // اللي فشل بيتجرّب تاني بعد نص ساعة، مش كل دقيقتين
-    const every = (row && !row.ok ? Math.min(0.5, TOOLS[k].everyHours!) : TOOLS[k].everyHours!) * 3600_000;
+    // اللي فشل بيتجرّب تاني بعد ربع ساعة، مش كل دقيقتين
+    const every = (row && !row.ok ? Math.min(0.25, TOOLS[k].everyHours!) : TOOLS[k].everyHours!) * 3600_000;
     return { k, late: row ? (Date.now() - Date.parse(row.created_at) - every) / every : Infinity };
   }));
   const due = last.filter((x) => x.late >= 0).filter((x) => ctx.agents.get(TOOLS[x.k].agent)?.status === "active").sort((a, b) => b.late - a.late)[0];

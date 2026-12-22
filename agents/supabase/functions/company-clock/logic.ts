@@ -14,11 +14,12 @@ export const CITIES: Record<string, [number, number]> = {
   "التجمع الخامس": [30.0074, 31.4913], "حلوان": [29.8414, 31.3008], "سيدي جابر بالإسكندرية": [31.2186, 29.9422], "المنتزه بالإسكندرية": [31.2790, 30.0130],
 };
 
-export function overpassQuery([lat, lon]: [number, number], radius = 5000) {
+export function overpassQuery([lat, lon]: [number, number], radius = 8000) {
   const at = `(around:${radius},${lat},${lon})`;
-  const phone = '[~"^(phone|contact:phone|mobile|contact:mobile|contact:whatsapp)$"~"."]';
   const none = '[!"website"][!"contact:website"][!"url"][!"brand"][!"brand:wikidata"]';
-  return `[out:json][timeout:40];nwr${at}["name"]${phone}${none};out tags center 400;`;
+  // مفاتيح محددة بالاسم: البحث بـ regex على اسم المفتاح كان بيتقل على السيرفر ويرد 504
+  const each = ["phone", "contact:phone", "mobile", "contact:mobile", "contact:whatsapp"].map((k) => `nwr${at}["${k}"]["name"]${none};`).join("");
+  return `[out:json][timeout:25];(${each});out tags center 400;`;
 }
 
 /** رقم موبايل مصري (ينفع واتساب) بالشكل الدولي، أو null (أرضي، خط ساخن، رقم غلط) */
@@ -32,7 +33,7 @@ export function mobile(raw: unknown): string | null {
 
 // الأنشطة اللي موقع ممكن يفرق معاها فعلًا، وكل واحد بأولويته (5 = الأعلى)
 const VALUE: Record<string, number> = {
-  clinic: 5, dentist: 5, doctors: 5, restaurant: 5, hotel: 5, guest_house: 5, estate_agent: 5, lawyer: 4, travel_agency: 5, travel_agent: 5,
+  clinic: 5, dentist: 5, doctors: 5, restaurant: 5, hotel: 5, guest_house: 5, apartment: 3, estate_agent: 5, lawyer: 4, travel_agency: 5, travel_agent: 5,
   company: 4, cafe: 4, fast_food: 3, veterinary: 4, gym: 4, fitness_centre: 4, sports_centre: 4, driving_school: 4, language_school: 4,
   training: 4, events_venue: 5, furniture: 4, jewelry: 4, car: 4, car_repair: 3, beauty: 4, hairdresser: 3, optician: 4, photo: 4,
   clothes: 3, shoes: 3, bakery: 3, pastry: 4, confectionery: 3, florist: 4, electronics: 3, computer: 3, mobile_phone: 2, pharmacy: 3,

@@ -9,16 +9,20 @@ import { supabase } from "@/lib/supabase";
 import { useLive } from "@/lib/useLive";
 
 const LINKS = [
-  { href: "/", label: "غرفة الاجتماعات", icon: "room" },
+  { href: "/", label: "الشغل", icon: "work" },
   { href: "/chat", label: "كلّم الموظفين", icon: "chat" },
+  { href: "/room", label: "الاجتماعات", icon: "room" },
   { href: "/ideas", label: "الأفكار والقرارات", icon: "ideas" },
   { href: "/reports", label: "التقارير", icon: "reports" },
-  { href: "/approvals", label: "الموافقات", icon: "approvals", badge: true },
+  { href: "/approvals", label: "مستنيك", icon: "approvals", badge: true },
   { href: "/mail", label: "البريد", icon: "mail" },
   { href: "/leads", label: "العملاء المحتملين", icon: "leads" },
   { href: "/team", label: "الموظفين", icon: "team" },
   { href: "/usage", label: "الاستهلاك", icon: "usage" },
 ];
+
+// على الموبايل: الأربعة الأهم تحت الإيد، والباقي في «المزيد»
+const DOCK = ["/", "/chat", "/approvals", "/mail"];
 
 export function Brand({ sub = true }: { sub?: boolean }) {
   return (
@@ -45,6 +49,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const onLogin = path.startsWith("/login");
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [email, setEmail] = useState("");
+  const [more, setMore] = useState(false);
 
   // اللوحة ملفات ثابتة، فالتأكد من تسجيل الدخول بيحصل هنا في المتصفح.
   // ده للراحة بس: من غير تسجيل دخول Supabase نفسه (RLS) مابيرجّعش أي بيانات.
@@ -65,6 +70,8 @@ export function Shell({ children }: { children: ReactNode }) {
     if (authed === false && !onLogin) router.replace("/login");
     if (authed === true && onLogin) router.replace("/");
   }, [authed, onLogin, router]);
+
+  useEffect(() => setMore(false), [path]);
 
   if (onLogin) return <>{children}</>;
   if (!authed) {
@@ -102,6 +109,32 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main className="main">{children}</main>
+
+      {more && (
+        <div className="sheet-back" onClick={() => setMore(false)}>
+          <nav id="more-sheet" className="sheet" aria-label="باقي الصفحات" onClick={e => e.stopPropagation()}>
+            {LINKS.filter(l => !DOCK.includes(l.href)).map(link => (
+              <Link key={link.href} href={link.href} className={path === link.href ? "active" : ""}>
+                <Icon name={link.icon} size={22} />
+                <span>{link.label}</span>
+              </Link>
+            ))}
+          </nav>
+        </div>
+      )}
+      <nav className="dock" aria-label="التنقل">
+        {LINKS.filter(l => DOCK.includes(l.href)).map(link => (
+          <Link key={link.href} href={link.href} className={path === link.href ? "active" : ""} aria-current={path === link.href ? "page" : undefined}>
+            <Icon name={link.icon} size={22} />
+            <span>{link.href === "/chat" ? "الشات" : link.label}</span>
+            {link.badge && <PendingBadge />}
+          </Link>
+        ))}
+        <button type="button" aria-expanded={more} aria-controls="more-sheet" className={more || !DOCK.includes(path) ? "active" : ""} onClick={() => setMore(v => !v)}>
+          <Icon name="more" size={22} />
+          <span>المزيد</span>
+        </button>
+      </nav>
     </div>
   );
 }

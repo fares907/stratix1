@@ -48,6 +48,9 @@ export const API_RATE_LIMIT: RateLimitOptions = {
   maxTrackedClients: 20_000,
 };
 
+/** Calls one tRPC request may carry; the client splits larger batches (main.tsx). */
+export const MAX_API_BATCH = 10;
+
 type Bucket = { count: number; windowStart: number };
 
 export function createRateLimiter(options: RateLimitOptions): RequestHandler {
