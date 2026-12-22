@@ -44,9 +44,10 @@ async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   const city = asked ?? Object.keys(CITIES).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0))[0];
   let elements: unknown = null;
   const tries: string[] = [];
+  // GET ومعاه Accept صريح: overpass-api.de كان بيرفض طلب POST من Deno بـ 406
   for (const url of ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
     try {
-      const res = await get(url, { method: "POST", body: new URLSearchParams({ data: overpassQuery(CITIES[city]) }) }, 28_000);
+      const res = await get(`${url}?${new URLSearchParams({ data: overpassQuery(CITIES[city]) })}`, { headers: { Accept: "application/json", "Accept-Language": "en" } }, 28_000);
       const text = await res.text();
       // السيرفر المزحوم بيرد بصفحة HTML ومعاها 200: ده مش «مفيش نتايج»
       if (res.ok && text.trimStart().startsWith("{")) { elements = JSON.parse(text).elements; break; }

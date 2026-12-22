@@ -2122,7 +2122,7 @@ function DashboardShell({
               }`}
             >
               <item.icon className="size-5 shrink-0" />
-              {t[item.labelKey]}
+              <span className="text-[11px] whitespace-nowrap">{t[item.labelKey]}</span>
             </button>
           );
         })}
