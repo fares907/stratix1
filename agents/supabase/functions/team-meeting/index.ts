@@ -9,7 +9,8 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
 
-const MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+const MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+const modelKey = (m: string) => (m.endsWith("120b") ? "groq:big" : m.includes("qwen") ? "groq:qwen" : "groq:small");
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -65,7 +66,7 @@ async function think(db: SupabaseClient, agentId: string, system: string, prompt
         }
         const data = res.ok ? await res.json() : null;
         await db.from("llm_calls").insert({
-          agent_id: agentId, provider: "groq", model_key: model.endsWith("120b") ? "groq:big" : "groq:small",
+          agent_id: agentId, provider: "groq", model_key: modelKey(model),
           model_id: model, is_fallback: model !== MODELS[0], status, latency_ms: Date.now() - started,
           prompt_tokens: data?.usage?.prompt_tokens ?? 0, completion_tokens: data?.usage?.completion_tokens ?? 0,
         });
@@ -98,7 +99,8 @@ async function talk(
           headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
           body: JSON.stringify({
             // تفكير أعمق قبل الرد بيخلي الفهم أدق (الموديل سريع فمش بيأخّر المكالمة)
-            model, messages, temperature: 0.7, max_completion_tokens: maxTokens + 1200, reasoning_effort: "medium",
+            model, messages, temperature: 0.7, max_completion_tokens: maxTokens + 1200,
+            ...(model.includes("gpt-oss") ? { reasoning_effort: "medium" } : { reasoning_format: "hidden" }),
           }),
           signal: AbortSignal.timeout(45_000),
         });
@@ -108,7 +110,7 @@ async function talk(
         }
         const data = res.ok ? await res.json() : null;
         await db.from("llm_calls").insert({
-          agent_id: agentId, provider: "groq", model_key: model.endsWith("120b") ? "groq:big" : "groq:small",
+          agent_id: agentId, provider: "groq", model_key: modelKey(model),
           model_id: model, is_fallback: model !== MODELS[0], status, latency_ms: Date.now() - started,
           prompt_tokens: data?.usage?.prompt_tokens ?? 0, completion_tokens: data?.usage?.completion_tokens ?? 0,
         });
@@ -172,12 +174,12 @@ const HUMAN = [
   "جاوب على اللي اتسأل بس؛ ماتتطوعش بمعلومات أو تقارير ماحدش طلبها.",
   "ده حوار مستمر: افتكر اللي اتقال قبل كده واتكلم على أساسه، زي ما الناس بتتكلم مع بعض.",
   "ممنوع تقول إنك ذكاء اصطناعي أو موديل أو برنامج.",
-  "انتبه للأسماء: «يوسف» اللي في الفريق موظف مراقبة الموقع، غير الأستاذ يوسف رئيس مجلس الإدارة. ماتوعدش بحاجة مش في إيدك: محدش في الفريق بيبعت واتساب أو إيميل لعميل بنفسه (المسودات بتروح صندوق الموافقات)، ومحدش له دخول على السيرفر أو تعديل الموقع مباشرة. اللي تقدر تعمله فعلًا: تكتب تقارير وخطط ومسودات وتسجّل مهام.",
+  "انتبه للأسماء: «يوسف» اللي في الفريق موظف مراقبة الموقع، غير الأستاذ يوسف رئيس مجلس الإدارة. ماتوعدش بحاجة مش في إيدك. الفريق بيقدر فعلًا: يفحص الموقع وأمانه، ويدوّر على عملاء في المدن، ويكتب رسايل واتساب (الإرسال بضغطة من رئيس مجلس الإدارة)، ويعمل تعديل على الموقع ويطلعه Pull Request مستني موافقته، ويكتب مستندات. أي حاجة غير كده قول إنها محتاجة حاجة ناقصة وإيه هي.",
 ].join(" ");
 
 // الواقع الحقيقي للشركة: عشان محدش يتكلم عن حاجات مش موجودة
 const REALITY =
-  "الواقع الحقيقي للشركة دلوقتي: كريم (الكشّاف) بيدوّر على محلات ومطاعم في بنها مالهاش موقع من الخريطة،" +
+  "الواقع الحقيقي للشركة دلوقتي: كريم (الكشّاف) بيدوّر على محلات وعيادات ومطاعم مالهاش موقع في مدن الدلتا والقاهرة من الخريطة،" +
   " وهاني بيرتّبهم، وليلى بتكتب رسايل واتساب، وعمر بيتابعها. مفيش قسم تسويق ولا ميزانية إعلانات ولا حملات سوشيال ميديا،" +
   " ومفيش قاعدة عملاء قديمة، والإيميل لسه مش متفعّل. الأسعار من 2000 لـ 3000 جنيه وأي خصم أو سعر غيرها محتاج موافقة رئيس مجلس الإدارة." +
   " ماتقولش إننا بنعمل حاجة مش في الواقع ده؛ لو بتقترح حاجة جديدة قول إنها اقتراح محتاج موافقته." +
@@ -213,7 +215,14 @@ Deno.serve(async (req) => {
   const agents = new Map((roster as Agent[] ?? []).map((a) => [a.id, a]));
   const ceo = agents.get("ceo");
   if (!ceo) return fail("مفيش مدير تنفيذي", 400);
-  const facts = (factsRow?.value ?? {}) as Record<string, string>;
+  const facts = { ...((factsRow?.value ?? {}) as Record<string, string>) };
+  // آخر شغل كل واحد عمله فعلًا: كلامه في الاجتماع بيبقى منه
+  const { data: work } = await db.from("work_log").select("agent_id, summary, created_at").order("id", { ascending: false }).limit(60);
+  for (const a of agents.values()) {
+    const mine = (work ?? []).filter((w) => a.id === "ceo" || w.agent_id === a.id).slice(0, a.id === "ceo" ? 8 : 4);
+    const lines = mine.map((w) => `[${w.created_at.slice(5, 16).replace("T", " ")}] ${agents.get(w.agent_id)?.name}: ${clip(w.summary, 220)}`).join(" | ");
+    facts[a.id] = `آخر شغل اتعمل: ${lines || "مفيش متسجل"}. الأرقام: ${clip(facts[a.id] ?? facts[a.department], 700)}`;
+  }
   const r = (rulesRow?.value ?? {}) as { pricing?: { min?: number; max?: number } };
   const rules = `الأسعار المسموحة من ${r.pricing?.min ?? 2000} لـ ${r.pricing?.max ?? 3000} جنيه.`;
   const teamList = [...agents.values()].map((a) => `${a.id}=${a.name} (${a.title})`).join("، ");
@@ -373,7 +382,7 @@ Deno.serve(async (req) => {
     if (valid.length) {
       await db.from("tasks").insert(valid.map((t) => ({
         agent_id: t.agent_id, meeting_id: meetingId, title: clip(t.title, 300),
-        details: `من الاجتماع اللايف مع رئيس مجلس الإدارة. ${clip(t.details, 1500)}`, status: "todo", due_date: due(t.due),
+        details: `من الاجتماع اللايف مع رئيس مجلس الإدارة. ${clip(t.details, 1500)}`, status: "todo", source: "chairman", due_date: due(t.due),
       })));
     }
     const summary = String(decision.say ?? "");

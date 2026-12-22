@@ -1,3 +1,4 @@
+import { OPEN_CHAT_EVENT } from "@/components/MobileDock";
 import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import { ArrowUpLeft, MessageSquareText, Send, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -98,6 +99,13 @@ export default function StratixChat() {
     setPhone("");
     setEmail("");
   }, [language]);
+
+  // The phone dock has its own "ask us" button.
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(OPEN_CHAT_EVENT, show);
+    return () => window.removeEventListener(OPEN_CHAT_EVENT, show);
+  }, []);
 
   const pushBot = (text: string) => {
     sequence.current += 1;
