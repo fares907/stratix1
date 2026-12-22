@@ -99,3 +99,17 @@ def test_publish_opens_a_pull_request_only_when_verified(root, monkeypatch):
     assert store.select("tasks")[0]["status"] == "done"
     assert not any("main" in c for c in calls)              # عمره ما بيرفع على main
     assert store.select("work_log")[-1]["ok"] is True
+
+
+def test_reviewer_sends_an_unreadable_change_back(root, monkeypatch):
+    replies = iter([
+        {"files": [HOME], "search": []},
+        {"title": "ت", "content": '<h1 class="white">x</h1>\n<a href="https://wa.me/201125839109">و</a>'}, {"ok": False, "problems": ["نص أبيض على أبيض"]},
+        {"title": "ت", "content": '<h1>x</h1>\n<a href="https://wa.me/201125839109">و</a>'}, {"ok": True, "problems": []},
+    ])
+    asked = []
+    monkeypatch.setattr(sc, "_ask", lambda c, s, u, agent="developer": asked.append((agent, u)) or next(replies))
+    out = sc.draft(None, "غيّر العنوان", root)
+    assert "white" not in out["edits"][0]["content"]
+    assert [a for a, _ in asked] == ["developer", "developer", "reviewer", "developer", "reviewer"]
+    assert "نص أبيض على أبيض" in asked[3][1]

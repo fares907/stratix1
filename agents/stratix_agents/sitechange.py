@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -113,10 +114,10 @@ def excerpt(text: str, terms: list[str], limit: int) -> str:
     return "\n".join(out) or "\n".join(lines[:80])
 
 
-def _ask(company: Company, system: str, user: str) -> dict:
-    row = company.store.select("agents", id="developer")[0]
+def _ask(company: Company, system: str, user: str, agent: str = "developer") -> dict:
+    row = company.store.select("agents", id=agent)[0]
     done = company.router.complete(
-        "developer", [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        agent, [{"role": "system", "content": system}, {"role": "user", "content": user}],
         chain=["groq:big", row.get("primary_model") or "groq:big", row.get("fallback_model") or "groq:big"], temperature=0.2, json_mode=True, max_tokens=4000)
     try:
         return _extract_json(done.text)
@@ -148,18 +149,36 @@ def draft(company: Company, request: str, root: Path = ROOT) -> dict:
     return _attempts(company, system, ask, request, root)
 
 
+def _review(company: Company, request: str, before: dict[str, str], after: dict[str, str]) -> str:
+    """رنا بتراجع التعديل زي ما العميل هيشوفه: الاختبارات مابتمسكش كلام أبيض على خلفية بيضا."""
+    diff = "\n\n".join(f"=== {name}\n" + "\n".join(difflib.unified_diff(before[name].splitlines(), text.splitlines(), lineterm="", n=6)) for name, text in after.items())
+    out = _ask(company, "انتي رنا، مراجعة الكود في STRATIX. موقعنا غامق. بتتخيلي الصفحة بعد التعديل وبتدوّري على عيوب حقيقية بس. رد بـ JSON بس.",
+               f"المطلوب: {request}\n\nالتعديل:\n{diff[:12_000]}\n\n"
+               "افحصي بالترتيب: (1) كل نقطة في المطلوب اتعملت؟ (2) لون كل نص مقروء على الخلفية اللي وراه على طول (الكارت مش الصفحة)؟ كلام فاتح على كارت أبيض عيب. "
+               "(3) تدرّج على نص محتاج background-clip: text و color: transparent. (4) فيه ألوان قديمة مش شبه الهوية؟ (5) RTL: الهوامش ms/me مش ml/mr. (6) مقاس 320px.\n"
+               '{"ok": true أو false, "problems": ["عيب محدد وإزاي يتصلّح"]}', agent="reviewer")
+    return "" if out.get("ok") is True else "، ".join(str(p) for p in out.get("problems") or [])[:900]
+
+
 def _attempts(company: Company, system: str, ask: str, request: str, root: Path, whole: str | None = None) -> dict:
-    problem, problems = "", []
-    for _ in range(3):
+    problem, problems, best = "", [], None
+    for _ in range(4):
         change = _ask(company, system, ask + (f"\n\nالمحاولة اللي فاتت اترفضت: {problem}" if problem else ""))
         if whole and change:
             change["edits"] = [{"file": whole, "content": change.get("content")}]
         try:
-            validate(change, root)
-            return {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}
+            after = validate(change, root)
+            best = {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}
+            problem = _review(company, request, {n: (root / n).read_text(encoding="utf-8") for n in after}, after)
+            if not problem:
+                return best
+            problem += "\nالنسخة اللي اترفضت:\n" + json.dumps(change["edits"], ensure_ascii=False)[:5000]
+            best["summary"] += f"\n\nملاحظات المراجعة اللي لسه محتاجة عينك: {problem.split(chr(10))[0]}"
         except BadChange as exc:
             problem = str(exc) if change else "الرد ماكانش JSON كامل، اختصر"
             problems.append(problem)
+    if best:  # سليم تقنيًا بس المراجعة عندها ملاحظات: بيتعرض ومعاه الملاحظات
+        return best
     raise BadChange(" ثم ".join(dict.fromkeys(problems)))
 
 
@@ -182,6 +201,8 @@ def propose(company: Company, gh, out: Path, root: Path = ROOT) -> str:
     dev.require("open_pull_request")
     if gh and any(p["head"]["ref"].startswith(BRANCH) for p in gh.open_pulls()):
         return "فيه تعديل سابق لسه مستني قرار رئيس مجلس الإدارة"
+    if any(str((a.get("payload") or {}).get("key", "")).startswith("merge:") for a in company.store.select("approvals", status="pending")):
+        return "فيه تعديل جاهز مستني رئيس مجلس الإدارة ينشره"
     tasks = [t for t in company.store.select("tasks", action="site_change") if t.get("status") in ("todo", "doing")]
     tasks.sort(key=lambda t: (t.get("source") != "chairman", t["id"]))
     if not tasks:
