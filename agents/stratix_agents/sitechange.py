@@ -47,6 +47,10 @@ _BANNED = re.compile(
 _CONTACT = re.compile(r"https?://[^\s\"'`)]+|//[\w-]+\.[a-z]{2,}[^\s\"'`)]*|[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d ]{8,}\d|wa\.me[^\s\"'`)]*", re.I)
 
 
+# الموقع غامق: الخلفيات الفاتحة والأزرق الجاهز ورمادي Tailwind الغامق بيطلّعوا كلام مش مقروء أو شكل غريب
+_OFF_BRAND = re.compile(r"\bbg-white(?:/[3-9]\d)?(?![\w/])|\b(?:bg|from|to|via)-(?:slate|gray|zinc|red|blue)-(?:50|100|200)\b|\btext-(?:slate|gray|zinc)-[5-9]00\b|\bbg-blue-\d+")
+
+
 class BadChange(ValueError):
     pass
 
@@ -169,7 +173,10 @@ def _attempts(company: Company, system: str, ask: str, request: str, root: Path,
         try:
             after = validate(change, root)
             best = {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}
-            problem = _review(company, request, {n: (root / n).read_text(encoding="utf-8") for n in after}, after)
+            off = sorted({m for n, text in after.items() if n.endswith(".tsx") for m in _OFF_BRAND.findall(text)
+                          if whole or m not in (root / n).read_text(encoding="utf-8")})
+            problem = (f"ألوان مش بتاعة الموقع الغامق: {'، '.join(off)}. بدّلها كلها: الكروت bg-white/5، والنص text-white أو text-white/75، والزرار style={{{{background: \"var(--gradient)\"}}}}"
+                       if off else "") or _review(company, request, {n: (root / n).read_text(encoding="utf-8") for n in after}, after)
             if not problem:
                 return best
             problem += "\nالنسخة اللي اترفضت:\n" + json.dumps(change["edits"], ensure_ascii=False)[:5000]
