@@ -14,12 +14,11 @@ export const CITIES: Record<string, [number, number]> = {
   "التجمع الخامس": [30.0074, 31.4913], "حلوان": [29.8414, 31.3008], "سيدي جابر بالإسكندرية": [31.2186, 29.9422], "المنتزه بالإسكندرية": [31.2790, 30.0130],
 };
 
-export function overpassQuery([lat, lon]: [number, number], radius = 8000) {
-  const at = `(around:${radius},${lat},${lon})`;
-  const none = '[!"website"][!"contact:website"][!"url"][!"brand"][!"brand:wikidata"]';
-  // مفاتيح محددة بالاسم: البحث بـ regex على اسم المفتاح كان بيتقل على السيرفر ويرد 504
-  const each = ["phone", "contact:phone", "mobile", "contact:mobile", "contact:whatsapp"].map((k) => `nwr${at}["${k}"]["name"]${none};`).join("");
-  return `[out:json][timeout:25];(${each});out tags center 400;`;
+/** مربع حوالين المدينة ومفتاح أو اتنين بس: الدايرة (around) والمفاتيح الكتير كانوا بيرجعوا 504 من سيرفرات الخريطة */
+export function overpassQuery([lat, lon]: [number, number], keys = ["phone"], km = 9) {
+  const dLat = km / 111, dLon = km / (111 * Math.cos((lat * Math.PI) / 180));
+  const box = [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map((n) => n.toFixed(3)).join(",");
+  return `[out:json][timeout:30];(${keys.map((k) => `nwr["${k}"]["name"][!"website"](${box});`).join("")});out tags center 400;`;
 }
 
 /** رقم موبايل مصري (ينفع واتساب) بالشكل الدولي، أو null (أرضي، خط ساخن، رقم غلط) */
@@ -50,7 +49,7 @@ export function leadsFrom(elements: unknown, city: string): Lead[] {
     const shop = t.shop, raw = t.amenity ?? t.tourism ?? t.leisure ?? t.office ?? t.healthcare ?? t.craft;
     const kind = shop ?? raw ?? "";
     const priority = VALUE[kind] ?? (shop || t.craft || t.office ? 2 : 0);
-    if (!name || !priority) continue;
+    if (!name || !priority || t.website || t["contact:website"] || t.url || t.brand || t["brand:wikidata"]) continue;
     const phone = mobile([t["contact:whatsapp"], t.mobile, t["contact:mobile"], t.phone, t["contact:phone"]].filter(Boolean).join(";"));
     if (!phone || out.has(phone)) continue; // من غير موبايل مانقدرش نكلمه، ونفس الرقم مرة واحدة
     const social = t["contact:facebook"] ?? t.facebook ?? t["contact:instagram"] ?? t.instagram ?? null;

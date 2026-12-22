@@ -36,7 +36,8 @@ FILES = {
     "client/src/components/SplashScreen.tsx": "شاشة البداية",
     CSS: "كل تنسيقات الموقع (الألوان والمسافات والأحجام)",
 }
-MAX_EDITS, MAX_CHARS, WINDOW = 8, 6000, 13_000
+MAX_EDITS, MAX_CHARS, WINDOW = 8, 6000, 10_000
+SMALL = 4500  # ملف أصغر من كده ينفع يتكتب من جديد كله (content) بدل دوّر واستبدل
 # حاجات مالهاش مكان في تعديل شكل أو كلام، مهما كان الطلب
 _BANNED = re.compile(
     r"<script|<iframe|dangerouslySetInnerHTML|\beval\b|new Function|\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|"
@@ -60,15 +61,20 @@ def validate(change: dict, root: Path = ROOT) -> dict[str, str]:
         path, find, replace = (e.get(k) if isinstance(e, dict) else None for k in ("file", "find", "replace"))
         if path not in FILES:
             raise BadChange(f"الملف {path} مش مسموح بتعديله")
+        text = files.get(path) or (root / path).read_text(encoding="utf-8")
+        whole = e.get("content")
+        if isinstance(whole, str) and whole.strip():
+            if len(text) > SMALL:
+                raise BadChange(f"{path} كبير، عدّله بـ find و replace مش content")
+            find, replace = text, whole.rstrip("\n") + "\n"
         if not isinstance(find, str) or not isinstance(replace, str):
             raise BadChange("كل تعديل لازم فيه find و replace")
-        size += len(find) + len(replace)
+        size += len(replace) + (0 if find == text else len(find))
         added = _BANNED.search(replace)
         if added and added.group(0) not in find:
             raise BadChange(f"مش مسموح بـ {added.group(0)}")
         if sorted(_CONTACT.findall(find)) != sorted(_CONTACT.findall(replace)):
             raise BadChange("مش مسموح بتغيير رقم أو لينك أو إيميل")
-        text = files.get(path) or (root / path).read_text(encoding="utf-8")
         if not find:
             if path != CSS:
                 raise BadChange("find فاضي مسموح بس لإضافة CSS في آخر index.css")
@@ -108,7 +114,7 @@ def _ask(company: Company, system: str, user: str) -> dict:
     row = company.store.select("agents", id="developer")[0]
     done = company.router.complete(
         "developer", [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        chain=["groq:big", row.get("primary_model") or "groq:big", row.get("fallback_model") or "groq:big"], temperature=0.2, json_mode=True)
+        chain=["groq:big", row.get("primary_model") or "groq:big", row.get("fallback_model") or "groq:big"], temperature=0.2, json_mode=True, max_tokens=4000)
     try:
         return _extract_json(done.text)
     except ValueError:
@@ -128,17 +134,20 @@ def draft(company: Company, request: str, root: Path = ROOT) -> dict:
     source = "\n\n".join(f"=== {f}\n{excerpt((root / f).read_text(encoding='utf-8'), terms, WINDOW // len(files))}" for f in files)
     ask = (f"الطلب: {request}\n\n{source}\n\nاعمل أصغر تعديل يحقق الطلب بالظبط ويبان كويس على الموبايل والكمبيوتر، بالعربي والإنجليزي.\n"
            "كل تعديل: find نص منسوخ حرفيًا من فوق وموجود مرة واحدة بس، و replace البديل. لإضافة CSS جديد: file=client/src/index.css و find فاضي.\n"
+           f"لو الملف كله قدامك وأقل من {SMALL} حرف وأغلبه هيتغيّر: ابعت {{\"file\": \"...\", \"content\": \"الملف الجديد كله\"}} بدل find و replace.\n"
+           "صفحات tsx بتستخدم Tailwind و style. ماتستخدمش var مش موجودة.\n"
            "ممنوع تغيّر أرقام أو لينكات أو إيميلات، أو تضيف مكتبات أو سكريبتات. لو غيّرت نص عربي غيّر مقابله الإنجليزي.\n"
            '{"title": "عنوان قصير بالعربي", "summary": "اتغيّر إيه وليه في جملتين", "edits": [{"file": "", "find": "", "replace": ""}]}')
-    problem = ""
+    problem, problems = "", []
     for _ in range(3):
         change = _ask(company, system, ask + (f"\n\nالمحاولة اللي فاتت اترفضت: {problem}" if problem else ""))
         try:
             validate(change, root)
             return {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}
         except BadChange as exc:
-            problem = str(exc)
-    raise BadChange(problem)
+            problem = str(exc) if change else "الرد ماكانش JSON كامل، اختصر"
+            problems.append(problem)
+    raise BadChange(" ثم ".join(dict.fromkeys(problems)))
 
 
 def _log(company: Company, task: dict, ok: bool, summary: str, evidence: dict) -> None:

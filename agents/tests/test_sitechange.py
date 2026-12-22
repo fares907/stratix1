@@ -28,6 +28,18 @@ def test_valid_edit_and_css_append(root):
     assert sc.validate(edit("", ".x { color: red }", sc.CSS), root)[sc.CSS].endswith(".x { color: red }\n")
 
 
+def test_small_file_can_be_rewritten_whole_but_contacts_stay(root):
+    whole = lambda c: {"edits": [{"file": HOME, "content": c}]}  # noqa: E731
+    kept = '<h2>جديد</h2>\n<a href="https://wa.me/201125839109">كلّمنا</a>\n'
+    assert sc.validate(whole(kept), root)[HOME] == kept
+    for bad in ("<h2>من غير الرقم</h2>", kept + "<script>x</script>"):
+        with pytest.raises(sc.BadChange):
+            sc.validate(whole(bad), root)
+    (root / HOME).write_text("س" * (sc.SMALL + 1), encoding="utf-8")
+    with pytest.raises(sc.BadChange):
+        sc.validate(whole("<h2>x</h2>"), root)
+
+
 @pytest.mark.parametrize("change", [
     edit(file="server/routers.ts"),
     edit(file="client/src/pages/Admin.tsx"),

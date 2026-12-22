@@ -44,15 +44,22 @@ async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   const city = asked ?? Object.keys(CITIES).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0))[0];
   let elements: unknown = null;
   const tries: string[] = [];
-  // GET ومعاه Accept صريح: overpass-api.de كان بيرفض طلب POST من Deno بـ 406
-  for (const url of ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+  const ask = async (url: string, keys: string[], ms: number): Promise<unknown[] | string> => {
     try {
-      const res = await get(`${url}?${new URLSearchParams({ data: overpassQuery(CITIES[city]) })}`, { headers: { Accept: "application/json", "Accept-Language": "en" } }, 28_000);
+      const res = await get(`${url}?${new URLSearchParams({ data: overpassQuery(CITIES[city], keys) })}`, { headers: { Accept: "application/json", "Accept-Language": "en" } }, ms);
       const text = await res.text();
       // السيرفر المزحوم بيرد بصفحة HTML ومعاها 200: ده مش «مفيش نتايج»
-      if (res.ok && text.trimStart().startsWith("{")) { elements = JSON.parse(text).elements; break; }
-      tries.push(`${new URL(url).host}: ${res.ok ? "رد بصفحة خطأ" : res.status}`);
-    } catch (e) { tries.push(`${new URL(url).host}: ${(e as Error).name}`); }
+      if (res.ok && text.trimStart().startsWith("{")) return JSON.parse(text).elements ?? [];
+      return res.ok ? "رد بصفحة خطأ" : String(res.status);
+    } catch (e) { return (e as Error).name; }
+  };
+  for (const url of ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    const found = await ask(url, ["phone"], tries.length ? 25_000 : 40_000);
+    if (typeof found === "string") { tries.push(`${new URL(url).host}: ${found}`); continue; }
+    // المفاتيح الأقل استخدامًا زيادة خير: لو ماردّش بنكمل باللي معانا
+    const more = await ask(url, ["contact:phone", "mobile"], 25_000);
+    elements = [...found, ...(typeof more === "string" ? [] : more)];
+    break;
   }
   if (!Array.isArray(elements)) return { ok: false, changed: false, summary: `سيرفرات الخريطة الأربعة مش بترد دلوقتي، هجرّب ${city} تاني بعد شوية.`, evidence: { city, names: tries } };
   const leads = leadsFrom(elements, city);

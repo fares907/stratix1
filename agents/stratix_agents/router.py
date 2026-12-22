@@ -95,12 +95,13 @@ class ModelRouter:
         sensitive: bool = False,
         temperature: float = 0.4,
         json_mode: bool = False,
+        max_tokens: int | None = None,
     ) -> Completion:
         # لو المزوّد قال "استنى ثواني" (كل الفريق بيسأل في نفس الوقت)، نستنى ونجرّب تاني (لحد 3 مرات)
         for attempt in range(4):
             try:
                 # في المحاولات الأولى مانروحش للمزوّد الضعيف (من غير مفتاح) لو Groq هيفضى بعد ثواني
-                return self._complete_once(agent_id, messages, chain, sensitive, temperature, json_mode, patient=attempt < 3)
+                return self._complete_once(agent_id, messages, chain, sensitive, temperature, json_mode, patient=attempt < 3, max_tokens=max_tokens)
             except AllModelsUnavailable:
                 wait = self._short_cooldown()
                 if wait is None or attempt == 3:
@@ -112,7 +113,7 @@ class ModelRouter:
         waits = [w for w in self.tracker.cooldowns() if 0 < w <= limit]
         return (min(waits) + 1) if waits else None
 
-    def _complete_once(self, agent_id, messages, chain, sensitive, temperature, json_mode, patient=False) -> Completion:
+    def _complete_once(self, agent_id, messages, chain, sensitive, temperature, json_mode, patient=False, max_tokens=None) -> Completion:
         if self.store.is_halted():
             raise Halted("الشركة واقفة بأمر رئيس مجلس الإدارة")
 
@@ -136,6 +137,9 @@ class ModelRouter:
             }
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
+            if max_tokens and spec.provider == "groq":  # الافتراضي هناك صغير وبيقطع الردود الطويلة في نصها
+                body["max_completion_tokens"] = max_tokens
+                body["reasoning_effort"] = "low"
 
             self.tracker.record(spec)
             started = self._clock()
