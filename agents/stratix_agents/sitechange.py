@@ -201,7 +201,7 @@ def propose(company: Company, gh, out: Path, root: Path = ROOT) -> str:
     dev.require("open_pull_request")
     if gh and any(p["head"]["ref"].startswith(BRANCH) for p in gh.open_pulls()):
         return "فيه تعديل سابق لسه مستني قرار رئيس مجلس الإدارة"
-    if any(str((a.get("payload") or {}).get("key", "")).startswith("merge:") for a in company.store.select("approvals", status="pending")):
+    if any(str((a.get("payload") or {}).get("key", "")).startswith(f"merge:{BRANCH}") for a in company.store.select("approvals", status="pending")):
         return "فيه تعديل جاهز مستني رئيس مجلس الإدارة ينشره"
     tasks = [t for t in company.store.select("tasks", action="site_change") if t.get("status") in ("todo", "doing")]
     tasks.sort(key=lambda t: (t.get("source") != "chairman", t["id"]))
