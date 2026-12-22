@@ -11,7 +11,9 @@ h1{font-size:clamp(2.1rem,7vw,4.2rem);line-height:1.2;font-weight:900}
 h2{font-size:clamp(1.5rem,4.5vw,2.5rem);line-height:1.3;font-weight:800;margin-bottom:1.2rem}
 h3{font-size:1.15rem;font-weight:700;margin-bottom:.35rem}
 p,li{color:var(--muted)}ul,ol{padding-inline-start:1.2rem}img{max-width:100%}a{color:inherit;text-decoration:none}
+nav .btn{min-height:2.6rem;padding:.4rem 1.1rem;font-size:.9rem}
 .logo{font-weight:900;letter-spacing:.08em}
+.grid+.grid,.split+.split{margin-top:1rem}
 .hero{text-align:center;display:grid;justify-items:center;gap:1.1rem}
 .lead{font-size:clamp(1rem,2.6vw,1.25rem);max-width:42rem}
 .grad{background:var(--gradient);-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -32,24 +34,25 @@ footer{border-top:1px solid var(--line);text-align:center;font-size:.9rem}
 
 export const CLASSES = "nav, .logo, .hero, .lead, .grad (كلمة ملوّنة جوه العنوان), .eyebrow, .tag, .btn, .btn.ghost, .row, .grid, .split (عمودين), .card, .card.featured, .icon (إيموجي), .price, .step, .frame (مكان صورة أو فيديو، وجوّاه وصفها), footer";
 
-/** بيسيب HTML و CSS بس. الحماية الأساسية هي إن العرض جوه iframe مقفول (sandbox)، ودي طبقة زيادة */
+/** بيسيب HTML بس. الـ CSS بتاع الموديل بيتشال لأنه كان بيكتب فوق شكل STRATIX ويبوّظه. الحماية الأساسية هي إن العرض جوه iframe مقفول (sandbox)، ودي طبقة زيادة */
 export function cleanDesign(html: unknown): string {
   return String(html ?? "")
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|iframe|object|svg|math|template|noscript)\b[\s\S]*?(<\/\1\s*>|$)/gi, "")
+    .replace(/<(script|style|iframe|object|svg|math|template|noscript)\b[\s\S]*?(<\/\1\s*>|$)/gi, "")
     .replace(/<\/?(script|iframe|object|embed|link|meta|base|form|input|textarea|select|html|head|body|title|!doctype)\b[^>]*>/gi, "")
     .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/\s(href|src|srcset|action|poster)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/@import[^;]*;?|url\([^)]*\)/gi, "")
+    .replace(/\sstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .trim().slice(0, 14_000);
 }
 
 /** null = صالح للعرض */
 export function badDesign(html: string): string | null {
-  const text = html.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+  const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
   if (text.length < 250) return "التصميم ناقص: محتاج أقسام كاملة بكلامها";
   if (!/<h1\b/i.test(html)) return "مفيش عنوان رئيسي h1";
   if (!/class\s*=/.test(html)) return "مش مستخدم كلاسات الشكل الجاهزة";
+  if ((html.match(/<(section|header)\b/gi) ?? []).length < 2) return "محتاج قسمين على الأقل، كل واحد جوه section أو header";
   if (/lorem ipsum/i.test(text)) return "فيه كلام مالوش معنى";
   if (/\d+\s*[%٪]|\+\s*\d{2,}|\d{2,}\s*\+|\d+\s*(عميل|عملاء|مشروع|مشاريع|سنة|سنين|سنوات)/.test(text)) return "فيه إحصائية متألفة عن الشركة (عدد عملاء أو نسبة)";
   if (/آراء (ال)?عملا|قالوا عن|شهادات (ال)?عملا/.test(text)) return "فيه آراء عملاء متألفة";

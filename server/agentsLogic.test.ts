@@ -75,7 +75,7 @@ it("finds bookings nobody answered", () => {
 });
 
 describe("designs", () => {
-  const good = `<header class='hero'><h1>موقع لعيادتك</h1><p class='lead'>${"كلام حقيقي عن الخدمة. ".repeat(15)}</p><a class='btn'>احجز</a><p class='price'>2000 جنيه</p></header>`;
+  const good = `<header class='hero'><h1>موقع لعيادتك</h1><p class='lead'>${"كلام حقيقي عن الخدمة. ".repeat(15)}</p><a class='btn'>احجز</a></header><section><h2>السعر</h2><p class='price'>2000 جنيه</p></section>`;
   it("accepts a complete design", () => expect(badDesign(good)).toBeNull());
   it.each([
     good + "<p>أكتر من 500 عميل</p>",
@@ -86,9 +86,9 @@ describe("designs", () => {
     "<h1 class='x'>قصير</h1>",
   ])("stops made-up claims and stubs %#", html => expect(badDesign(html)).not.toBeNull());
   it("keeps markup and drops anything active or external", () => {
-    const out = cleanDesign(`<script>alert(1)</script><h1 onclick="x()" class='grad'>أهلاً</h1><img src="https://evil.example/a.png"><a href='javascript:x'>y</a><style>@import "x"; .a{background:url(https://evil.example)}</style><iframe src="x"></iframe><form><input></form><script>tail`);
+    const out = cleanDesign(`<script>alert(1)</script><h1 onclick="x()" class='grad'>أهلاً</h1><img src="https://evil.example/a.png"><a href='javascript:x'>y</a><style>@import "x"; .a{background:url(https://evil.example)}</style><p style="color:red">x</p><iframe src="x"></iframe><form><input></form><script>tail`);
     expect(out).toContain("<h1 class='grad'>أهلاً</h1>");
-    expect(out).not.toMatch(/script|onclick|evil|href|iframe|form|import/i);
+    expect(out).not.toMatch(/script|onclick|evil|href|iframe|form|import|style/i);
   });
 });
 
