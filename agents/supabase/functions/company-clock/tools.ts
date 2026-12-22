@@ -34,6 +34,24 @@ const closeNeed = (ctx: Ctx, key: string) =>
     .eq("kind", "need").eq("status", "pending").eq("payload->>key", key);
 
 // ── المبيعات ─────────────────────────────────────────────
+/** بيضيف اللي مش عندنا ومطلبش مانكلموش، ويرجّع اللي اتضاف */
+async function addLeads<T extends { osm_id: string; phone: string }>(ctx: Ctx, leads: T[]): Promise<T[]> {
+  const variants = leads.flatMap((l) => [l.phone, l.phone.replace("+20", "0")]);
+  const [{ data: byId }, { data: byPhone }, { data: blocked }] = await Promise.all([
+    ctx.db.from("leads").select("osm_id").in("osm_id", leads.map((l) => l.osm_id)),
+    ctx.db.from("leads").select("phone").in("phone", variants),
+    ctx.db.from("suppression_list").select("contact").in("contact", variants),
+  ]);
+  const ids = new Set((byId ?? []).map((k) => k.osm_id));
+  const no = new Set([...(byPhone ?? []).map((k) => mobile(k.phone)), ...(blocked ?? []).map((b) => mobile(b.contact))]);
+  const fresh = leads.filter((l) => !ids.has(l.osm_id) && !no.has(l.phone));
+  if (fresh.length) {
+    const { error } = await ctx.db.from("leads").insert(fresh);
+    if (error) throw new Error(error.message);
+  }
+  return fresh;
+}
+
 async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   const { data: done } = await ctx.db.from("work_log").select("evidence, created_at").eq("action", "scan_city").eq("ok", true)
     .order("id", { ascending: false }).limit(200);
@@ -42,6 +60,24 @@ async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   const asked = Object.keys(CITIES).find((c) => c === String(args.city ?? "").trim());
   // المدينة اللي محدش دوّر فيها، وبعدها الأقدم
   const city = asked ?? Object.keys(CITIES).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0))[0];
+
+  // محلات كفاية مستنية رسالة: مانكوّمش أكتر من اللي هنلحق نكلمه
+  const { count: ready } = await ctx.db.from("leads").select("id", { count: "exact", head: true }).eq("status", "qualified");
+  if (!asked && (ready ?? 0) >= 60) return { ok: true, changed: false, summary: `عندنا ${ready} محل جاهز في القايمة، فمش محتاج أدوّر على زيادة دلوقتي.`, evidence: { ready } };
+
+  // قاعدة الأماكن عندنا الأول (places.py): فورية ومش بتقع
+  const { data: stored } = await ctx.db.from("places").select("id, name, category, city, address, phone, social_url, lat, lon, priority")
+    .eq("city", city).is("used_at", null).order("priority", { ascending: false }).order("confidence", { ascending: false }).limit(12);
+  if (stored?.length) {
+    const added = await addLeads(ctx, stored.map(({ id, ...p }) => ({ ...p, osm_id: id, email: null, status: "qualified", source: "overture", notes: "موبايل سليم، ومش مسجّل له موقع في بيانات الخرائط المفتوحة." })));
+    await ctx.db.from("places").update({ used_at: new Date().toISOString() }).in("id", stored.map((p) => p.id));
+    return {
+      ok: true, changed: added.length > 0,
+      summary: added.length ? `دوّرت في ${city}: ضفت ${added.length} محل بموبايل ومن غير موقع، أهمهم ${added.slice(0, 3).map((l) => l.name).join("، ")}.` : `دوّرت في ${city}: كل اللي طلعوا عندنا قبل كده.`,
+      evidence: { city, added: added.length, names: added.map((l) => `${l.name} (${l.category})`) },
+    };
+  }
+
   let elements: unknown = null;
   const tries: string[] = [];
   const ask = async (url: string, keys: string[], ms: number): Promise<unknown[] | string> => {
@@ -63,15 +99,7 @@ async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
   }
   if (!Array.isArray(elements)) return { ok: false, changed: false, summary: `سيرفرات الخريطة الأربعة مش بترد دلوقتي، هجرّب ${city} تاني بعد شوية.`, evidence: { city, names: tries } };
   const leads = leadsFrom(elements, city);
-  const { data: known } = await ctx.db.from("leads").select("osm_id, phone");
-  const ids = new Set((known ?? []).map((k) => k.osm_id)), phones = new Set((known ?? []).map((k) => mobile(k.phone)).filter(Boolean));
-  const { data: blocked } = await ctx.db.from("suppression_list").select("contact");
-  const no = new Set((blocked ?? []).map((b) => b.contact));
-  const fresh = leads.filter((l) => !ids.has(l.osm_id) && !phones.has(l.phone) && !no.has(l.phone));
-  if (fresh.length) {
-    const { error } = await ctx.db.from("leads").insert(fresh);
-    if (error) throw new Error(error.message);
-  }
+  const fresh = await addLeads(ctx, leads);
   return {
     ok: true, changed: fresh.length > 0,
     summary: fresh.length

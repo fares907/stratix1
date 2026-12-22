@@ -40,6 +40,11 @@ def test_small_file_can_be_rewritten_whole_but_contacts_stay(root):
         sc.validate(whole("<h2>x</h2>"), root)
 
 
+def test_find_tolerates_different_spacing(root):
+    (root / HOME).write_text("<h2>\n  أهلًا بيك\n</h2>\n<p>x</p>", encoding="utf-8")
+    assert sc.validate(edit("<h2>أهلًا بيك</h2>", "<h2>مرحبًا</h2>"), root)[HOME] == "<h2>مرحبًا</h2>\n<p>x</p>"
+
+
 @pytest.mark.parametrize("change", [
     edit(file="server/routers.ts"),
     edit(file="client/src/pages/Admin.tsx"),

@@ -64,6 +64,7 @@ export interface Task {
 // أسماء أدوات الفريق (agents/supabase/functions/company-clock/tools.ts)
 export const ACTIONS: Record<string, string> = {
   scan_city: "بحث عن عملاء", review_leads: "مراجعة القايمة", write_message: "كتابة رسالة", pipeline: "متابعة المبيعات",
+  places: "قاعدة الأماكن",
   customers: "متابعة الحجوزات", check_site: "فحص الموقع", check_security: "فحص الأمان", audit_pages: "مراجعة الصفحات",
   check_code: "مراجعة الكود", check_domain: "الدومين", finance: "الحسابات", traffic: "الزوار", projects: "المشاريع",
   write_document: "مستند", site_change: "تعديل في الموقع",
