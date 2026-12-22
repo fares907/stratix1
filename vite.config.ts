@@ -31,8 +31,23 @@ function preloadCriticalFonts(): Plugin {
   };
 }
 
+// Without the analytics settings the tag pointed at a literal "%VITE_…%" address:
+// a wasted request and a console error on every visit. Drop it instead.
+function analyticsOnlyWhenConfigured(): Plugin {
+  return {
+    name: "analytics-only-when-configured",
+    transformIndexHtml: {
+      order: "pre",
+      handler: html =>
+        process.env.VITE_ANALYTICS_ENDPOINT && process.env.VITE_ANALYTICS_WEBSITE_ID
+          ? html
+          : html.replace(/<script\s+defer\s+src="%VITE_ANALYTICS_ENDPOINT%[\s\S]*?<\/script>/, ""),
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), preloadCriticalFonts()],
+  plugins: [react(), tailwindcss(), analyticsOnlyWhenConfigured(), preloadCriticalFonts()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "client", "src"),

@@ -44,9 +44,30 @@ export async function getDb() {
   return _db;
 }
 
-export async function getBookingByRequestKey(requestKey: string) {
+/** The database, or a clear error: every query below needs one to mean anything. */
+export async function requireDb() {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
+  return db;
+}
+
+/** Any query, with a ceiling: a sleeping database must not hold a visitor's request open. */
+export async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Database did not answer within ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getBookingByRequestKey(requestKey: string) {
+  const db = await requireDb();
 
   const result = await db
     .select()
@@ -58,8 +79,7 @@ export async function getBookingByRequestKey(requestKey: string) {
 }
 
 export async function createBooking(input: InsertBooking) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db.insert(bookings).values(input);
   const created = await getBookingByRequestKey(input.requestKey);
@@ -72,8 +92,7 @@ export async function getRecentBookingSignals(input: {
   phone: string;
   since: number;
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const rows = await db
     .select({ clientHash: bookings.clientHash, phone: bookings.phone })
@@ -101,8 +120,7 @@ export async function listBookings(input: {
   limit: number;
   offset: number;
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const limit = Math.min(Math.max(input.limit, 1), BOOKING_LIST_MAX_LIMIT);
 
@@ -133,8 +151,7 @@ export async function listBookings(input: {
 }
 
 export async function getBookingStats() {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const [total, byStatus, byEmailStatus, byPaymentStatus] = await Promise.all([
     db.select({ value: count() }).from(bookings),
@@ -165,8 +182,7 @@ export async function getBookingStats() {
 }
 
 export async function updateBookingStatus(input: { publicId: string; status: Booking["status"] }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db
     .update(bookings)
@@ -178,8 +194,7 @@ export async function updateBookingStatus(input: { publicId: string; status: Boo
 // both the order id and the phone number on it. Matching on one alone would let
 // anyone step through order ids and read customer names and amounts.
 export async function getBookingForPayment(input: { publicId: string; phone: string }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const result = await db
     .select()
@@ -193,8 +208,7 @@ export async function getBookingForPayment(input: { publicId: string; phone: str
 // The client says they transferred. This records the claim and nothing more —
 // an owner still has to confirm the money arrived before it counts as paid.
 export async function declareBookingPayment(input: { publicId: string; reference: string }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const now = Date.now();
   await db
@@ -213,8 +227,7 @@ export async function setBookingAmount(input: {
   amountDue: string;
   currency: Booking["currency"];
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db
     .update(bookings)
@@ -223,8 +236,7 @@ export async function setBookingAmount(input: {
 }
 
 export async function getBookingByPublicId(publicId: string) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const result = await db.select().from(bookings).where(eq(bookings.publicId, publicId)).limit(1);
   return result[0];
@@ -234,8 +246,7 @@ export async function setBookingPaymentStatus(input: {
   publicId: string;
   paymentStatus: Booking["paymentStatus"];
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const now = Date.now();
   await db
@@ -255,8 +266,7 @@ export async function updateBookingEmailDelivery(input: {
   messageId?: string;
   error?: string;
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db
     .update(bookings)
@@ -270,8 +280,7 @@ export async function updateBookingEmailDelivery(input: {
 }
 
 export async function listLedgerEntries(input: { limit: number; offset: number }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const limit = Math.min(Math.max(input.limit, 1), 100);
 
@@ -284,15 +293,13 @@ export async function listLedgerEntries(input: { limit: number; offset: number }
 }
 
 export async function createLedgerEntry(input: InsertLedgerEntry) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db.insert(ledgerEntries).values(input);
 }
 
 export async function deleteLedgerEntry(id: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db.delete(ledgerEntries).where(eq(ledgerEntries.id, id));
 }
@@ -310,8 +317,7 @@ function totalsFor(rows: Array<{ type: "income" | "expense"; amount: string }>) 
 }
 
 export async function getLedgerStats() {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const now = new Date();
   const monthStart = startOfMonth(now).getTime();
@@ -347,8 +353,7 @@ export async function getLedgerStats() {
 const INVOICE_LIST_MAX_LIMIT = 100;
 
 export async function listInvoices(input: { limit: number; offset: number }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const limit = Math.min(Math.max(input.limit, 1), INVOICE_LIST_MAX_LIMIT);
 
@@ -361,15 +366,13 @@ export async function listInvoices(input: { limit: number; offset: number }) {
 }
 
 export async function createInvoice(input: InsertInvoice) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db.insert(invoices).values(input);
 }
 
 export async function deleteInvoice(id: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db.delete(invoices).where(eq(invoices.id, id));
 }
@@ -377,8 +380,7 @@ export async function deleteInvoice(id: number) {
 // Totals are kept per-currency and never summed together: USD hosting costs and
 // EGP expenses are different units, and a single combined number would be wrong.
 export async function getInvoiceStats() {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const yearStart = startOfYear(new Date()).getTime();
 
@@ -403,8 +405,7 @@ export async function getInvoiceStats() {
 // ── Order tracking ────────────────────────────────────────────────────────
 
 export async function setBookingStage(input: { publicId: string; stage: Booking["stage"] }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const now = Date.now();
   await db
@@ -418,16 +419,14 @@ export async function setBookingStage(input: { publicId: string; stage: Booking[
 const LEAD_LIST_MAX_LIMIT = 100;
 
 export async function createContactLead(input: InsertContactLead) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const [result] = await db.insert(contactLeads).values(input).$returningId();
   return result.id;
 }
 
 export async function updateContactLeadEmail(input: { id: number; emailStatus: ContactLead["emailStatus"] }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db
     .update(contactLeads)
@@ -440,8 +439,7 @@ export async function listContactLeads(input: {
   limit: number;
   offset: number;
 }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const limit = Math.min(Math.max(input.limit, 1), LEAD_LIST_MAX_LIMIT);
   const query = db
@@ -455,8 +453,7 @@ export async function listContactLeads(input: {
 }
 
 export async function getContactLeadStats() {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   const rows = await db
     .select({ status: contactLeads.status, value: count() })
@@ -471,8 +468,7 @@ export async function getContactLeadStats() {
 }
 
 export async function updateContactLeadStatus(input: { id: number; status: ContactLead["status"] }) {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
+  const db = await requireDb();
 
   await db
     .update(contactLeads)

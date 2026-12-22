@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 
 // أيقونات بسيطة (stroke) بنفس روح أيقونات الموقع
 const PATHS: Record<string, string> = {
+  work: "M4 13l4 4L20 5M4 6h7M15 19h5",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
   room: "M3 20h18M5 20V9l7-5 7 5v11M9 20v-6h6v6",
   chat: "M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12Z",
   ideas: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2Z",

@@ -113,7 +113,10 @@ def fetch(query: str, http: httpx.Client | None = None, sleep=None, rounds: int 
                 last_error = f"{url}: HTTP {response.status_code} (مزحوم)"
                 continue
             response.raise_for_status()
-            return response.json().get("elements", [])
+            try:
+                return response.json().get("elements", [])
+            except ValueError:  # السيرفر الواقع بيرد 200 ومعاها صفحة خطأ
+                last_error = f"{url}: رد مش مفهوم"
         if attempt < rounds - 1:
             wait(20 * (attempt + 1))
     raise RuntimeError(f"سيرفرات الخريطة كلها مزحومة: {last_error}")

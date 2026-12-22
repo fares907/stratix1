@@ -8,6 +8,7 @@ import {
   listBookings,
   listContactLeads,
 } from "./db";
+import { getTrafficStats } from "./traffic";
 
 // Read-only company numbers for the AI agents team (agents/): the finance,
 // projects and analytics agents report on these in the daily meetings.
@@ -36,19 +37,22 @@ export function isAgentsWorkflow(payload: JWTPayload): boolean {
 }
 
 export async function collectAgentsFacts() {
-  const [ledger, invoices, bookings, contacts, recentBookings, recentContacts] = await Promise.all([
+  const [ledger, invoices, bookings, contacts, recentBookings, recentContacts, traffic] = await Promise.all([
     getLedgerStats(),
     getInvoiceStats(),
     getBookingStats(),
     getContactLeadStats(),
     listBookings({ limit: 20, offset: 0 }),
     listContactLeads({ limit: 20, offset: 0 }),
+    // The newest and least essential section: without it the rest is still worth sending.
+    getTrafficStats().catch(() => null),
   ]);
   return {
     ledger: { thisMonth: ledger.thisMonth, thisYear: ledger.thisYear, monthlyTrend: ledger.monthlyTrend },
     invoices,
     bookings,
     contacts,
+    traffic,
     recentBookings: recentBookings.map(b => ({
       publicId: b.publicId,
       name: b.name,

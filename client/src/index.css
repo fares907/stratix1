@@ -2090,3 +2090,127 @@ select:not(:disabled) {
   font-weight: 700;
   font-size: 0.85rem;
 }
+
+/* ── Phones ─────────────────────────────────────────────────────────────── */
+/* The card column must be allowed to shrink: a grid column's default minimum is
+   its content, and the form's was wider than a phone, so /pay and /track ran
+   off the side of the screen. */
+.pay-page { grid-template-columns: minmax(0, 1fr); }
+.pay-form,
+.pay-form label { min-width: 0; }
+.pay-form input { width: 100%; min-width: 0; }
+
+/* The number is written left-to-right, so its own "end" is the side the icon
+   sits on in Arabic. Pin it to the opposite side of the page's direction. */
+[dir="rtl"] .bento-index { right: auto; left: clamp(1.3rem, 2.4vw, 1.8rem); }
+
+.mobile-dock { display: none; }
+
+@media (max-width: 760px) {
+  .mobile-dock {
+    position: fixed;
+    inset: auto 0.7rem calc(0.7rem + env(safe-area-inset-bottom));
+    z-index: 70;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: center;
+    padding: 0.35rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 1.4rem;
+    background: oklch(0.16 0.035 278 / 94%);
+    backdrop-filter: blur(18px);
+    box-shadow: 0 18px 50px oklch(0 0 0 / 55%);
+    transition: transform 250ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
+  }
+
+  .mobile-dock > * {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    min-height: 3.1rem;
+    border: 0;
+    border-radius: 1.05rem;
+    background: transparent;
+    color: var(--paper-muted);
+    font: inherit;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .mobile-dock > :active { background: oklch(0.97 0.008 278 / 8%); color: var(--paper); }
+  .mobile-dock svg { width: 1.25rem; height: 1.25rem; }
+  .mobile-dock .dock-main { background: var(--gradient); color: oklch(0.99 0 0); }
+
+  /* Out of the way while someone types (the keyboard leaves little room) or chats. */
+  .site-shell:has(input:focus, textarea:focus, .chat-panel) .mobile-dock {
+    transform: translateY(150%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* The dock carries both of these on phones. */
+  .chat-launcher,
+  .whatsapp-widget { display: none; }
+
+  .stratix-chat { inset: auto 0.7rem calc(0.7rem + env(safe-area-inset-bottom)); }
+  .chat-panel {
+    inset: auto 0 0;
+    width: auto;
+    max-height: calc(100dvh - 5.5rem);
+    overflow-y: auto;
+    transform-origin: bottom center;
+  }
+
+  .site-footer { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  .footer-links { flex-wrap: wrap; }
+  .footer-links a,
+  .pay-back { min-height: 2.75rem; display: inline-flex; align-items: center; }
+  .logo-lockup { min-height: 2.75rem; }
+  .lang-toggle { min-width: 2.75rem; min-height: 2.75rem; justify-content: center; }
+  .nav-cta { min-height: 2.75rem; white-space: nowrap; }
+
+  /* Below 16px iOS zooms the whole page in when a field is tapped. */
+  .booking-form :is(input, select, textarea),
+  .pay-form input,
+  .phone-search input,
+  .chat-input-row input,
+  .chat-contact-form :is(input, select, textarea) { font-size: 1rem; }
+
+  /* Decoration that sat on top of the numbers it was meant to frame. */
+  .orbit { top: 64%; opacity: 0.22; }
+  .orbit-core { display: none; }
+
+  .section { scroll-margin-top: 5rem; }
+
+  /* The label is out of the flow on wide cards; here the title grew under it. */
+  .bento-price { min-height: 0; }
+  .bento-label { position: static; align-self: flex-start; }
+
+  /* Four short capability cards: two by two instead of four screens of scroll. */
+  .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+  .bento-price,
+  .bento-scope { grid-column: 1 / -1; }
+  .bento-card:not(.bento-price, .bento-scope) { padding: 1.05rem; }
+  .bento-card:not(.bento-price, .bento-scope) h3 { font-size: 1.02rem; line-height: 1.5; }
+  .bento-card:not(.bento-price, .bento-scope) .bento-text { font-size: 0.88rem; line-height: 1.65; }
+  .bento-index { top: 1.05rem; font-size: 0.85rem; }
+  [dir="rtl"] .bento-index { left: 1.05rem; }
+
+  .contact-list a { width: 100%; min-height: 3rem; }
+}
+
+@media (max-width: 360px) {
+  .nav-pill .logo-word { font-size: 0.95rem; letter-spacing: 0.04em; }
+  .nav-cta { padding-inline: 0.7rem; font-size: 0.74rem; }
+  .bento { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The figures are written left-to-right but belong over their Arabic labels. */
+[dir="rtl"] .hero-stats dd { text-align: right; }
+
+/* No room for it next to the logo; the dock's "book" button does the same job. */
+@media (max-width: 360px) { .nav-pill .nav-cta { display: none; } }

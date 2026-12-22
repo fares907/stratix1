@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { sql } from "drizzle-orm";
-import { getDb } from "./db";
+import { getDb, withTimeout } from "./db";
 
 // Maintenance mode: the founders switch it on from the admin dashboard while they
 // fix things. Visitors then see a "we're improving the site" page instead of the
@@ -9,12 +9,20 @@ import { getDb } from "./db";
 // they load keep working, so the switch can always be turned back off.
 //
 // The flag lives in the site database (one row in siteSettings), so it survives
-// restarts and every instance agrees. It is cached for a few seconds so visitors
-// never cost a query per request.
+// restarts and every instance agrees.
+//
+// Visitors never wait for the database: a page request is answered from the last
+// known flag and, when that is old, a refresh runs behind it. (Awaiting the query
+// here made every page depend on the database, so a sleeping TiDB cluster turned
+// into 3-second page loads and timeouts.) The one exception is the first request
+// after a restart, which waits briefly so a closed site does not flash open.
 
-const CACHE_MS = 5_000;
+const CACHE_MS = 10_000;
+const FIRST_READ_MS = 1_500;
+const READ_TIMEOUT_MS = 10_000;
 let cached: { on: boolean; at: number; since: number | null } | null = null;
 let tableReady = false;
+let refreshing: Promise<void> | null = null;
 
 async function ensureTable() {
   if (tableReady) return;
@@ -33,25 +41,40 @@ export interface MaintenanceState {
   since: number | null;
 }
 
+async function readFlag() {
+  await ensureTable();
+  const db = await getDb();
+  if (!db) return;
+  const [rows] = (await db.execute(
+    sql`SELECT \`value\`, updatedAt FROM siteSettings WHERE \`key\` = 'maintenance' LIMIT 1`,
+  )) as unknown as [Array<{ value: string; updatedAt: number | string }>];
+  const row = rows?.[0];
+  const on = row?.value === "on";
+  cached = { on, at: Date.now(), since: on && row ? Number(row.updatedAt) : null };
+}
+
+/** One refresh at a time, however many requests ask for it. */
+function refresh(): Promise<void> {
+  refreshing ??= withTimeout(readFlag(), READ_TIMEOUT_MS)
+    .catch(error => {
+      // A database hiccup must never take the whole site down: keep the last
+      // known answer (or stay open) and try again after the usual interval.
+      console.warn("[Maintenance] Could not read the flag:", error instanceof Error ? error.message : error);
+      cached = { on: cached?.on ?? false, since: cached?.since ?? null, at: Date.now() };
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
 export async function getMaintenance(fresh = false): Promise<MaintenanceState> {
-  if (!fresh && cached && Date.now() - cached.at < CACHE_MS) return { on: cached.on, since: cached.since };
-  try {
-    await ensureTable();
-    const db = await getDb();
-    if (!db) return { on: false, since: null };
-    const [rows] = (await db.execute(
-      sql`SELECT \`value\`, updatedAt FROM siteSettings WHERE \`key\` = 'maintenance' LIMIT 1`,
-    )) as unknown as [Array<{ value: string; updatedAt: number | string }>];
-    const row = rows?.[0];
-    const on = row?.value === "on";
-    cached = { on, at: Date.now(), since: on && row ? Number(row.updatedAt) : null };
-  } catch (error) {
-    // A database hiccup must never take the whole site down: keep the last known
-    // answer, or stay open if there is none.
-    console.warn("[Maintenance] Could not read the flag:", error);
-    if (!cached) return { on: false, since: null };
-  }
-  return { on: cached!.on, since: cached!.since };
+  if (fresh) await refresh();
+  else if (!cached) {
+    const first = refresh();
+    await withTimeout(first, FIRST_READ_MS).catch(() => undefined);
+  } else if (Date.now() - cached.at >= CACHE_MS) void refresh();
+  return { on: cached?.on ?? false, since: cached?.since ?? null };
 }
 
 export async function setMaintenance(on: boolean): Promise<MaintenanceState> {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { NeedCard } from "@/components/NeedCard";
 import { PageHead } from "@/components/ui";
 import { supabase } from "@/lib/supabase";
 import type { Agent, Approval } from "@/lib/types";
@@ -18,7 +19,7 @@ const STATUS_LABEL: Record<Approval["status"], string> = {
 // الـ worker بتاع الـ agents بيدوّر على status = approved وينفّذ الـ payload زي ما هو.
 export default function ApprovalsPage() {
   const [tab, setTab] = useState<"pending" | "history">("pending");
-  const agents = useLive<Agent>("agents", () => supabase().from("agents").select("id, name"));
+  const agents = useLive<Agent>("agents", () => supabase().from("agents").select("id, name, title, department"));
   const approvals = useLive<Approval>("approvals", () =>
     supabase().from("approvals").select("*").order("created_at", { ascending: false }).limit(200),
   );
@@ -27,7 +28,7 @@ export default function ApprovalsPage() {
 
   return (
     <>
-      <PageHead eyebrow="قرارك" title="الموافقات" subtitle="أي حاجة فيها سعر برّا الحدود أو ميعاد أو وعد بتستناك هنا. اللي توافق عليه بس هو اللي بيتنفّذ." />
+      <PageHead eyebrow="قرارك" title="مستنيك" subtitle="اللي الفريق محتاجه منك، وأي رسالة فيها سعر أو وعد محتاج موافقتك." />
       <div className="segmented" style={{ marginBottom: 16 }}>
         <button className={tab === "pending" ? "primary" : ""} onClick={() => setTab("pending")}>
           مستنية ({approvals.rows.filter(a => a.status === "pending").length})
@@ -38,9 +39,18 @@ export default function ApprovalsPage() {
       </div>
       {approvals.error && <p className="error">{approvals.error}</p>}
       {rows.length === 0 && <p className="muted panel">مفيش حاجة هنا.</p>}
-      {rows.map(a => (
-        <ApprovalCard key={a.id} approval={a} agentName={name(a.agent_id)} />
-      ))}
+      {rows.map(a =>
+        a.kind === "need" && a.status === "pending" ? (
+          <NeedCard key={a.id} need={a} agent={agents.rows.find(x => x.id === a.agent_id)} />
+        ) : a.kind === "need" ? (
+          <div key={a.id} className="panel row between">
+            <span>{a.summary}</span>
+            <span className="chip">{a.status === "rejected" ? "مش محتاجينها" : "اتعملت"}</span>
+          </div>
+        ) : (
+          <ApprovalCard key={a.id} approval={a} agentName={name(a.agent_id)} />
+        ),
+      )}
     </>
   );
 }
@@ -104,7 +114,7 @@ function ApprovalCard({ approval, agentName }: { approval: Approval; agentName: 
           <textarea dir="ltr" style={{ minHeight: 180, fontFamily: "monospace" }} value={payload} onChange={e => setPayload(e.target.value)} />
         </>
       ) : body ? (
-        <p style={{ whiteSpace: "pre-wrap", background: "var(--bg)", padding: 12, borderRadius: 8 }}>{body}</p>
+        <p style={{ whiteSpace: "pre-wrap", background: "var(--ink-soft)", padding: 12, borderRadius: 8 }}>{body}</p>
       ) : (
         <pre dir="ltr" style={{ whiteSpace: "pre-wrap", fontSize: "0.85rem" }}>
           {JSON.stringify(approval.payload, null, 2)}

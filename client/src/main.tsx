@@ -28,6 +28,7 @@ const trpcClient = trpc.createClient({
     httpBatchLink({
       url: "/api/trpc",
       transformer: superjson,
+      maxItems: 10, // the server refuses larger batches
       fetch(input, init) {
         return globalThis.fetch(input, {
           ...(init ?? {}),

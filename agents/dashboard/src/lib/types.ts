@@ -42,6 +42,33 @@ export interface Approval {
   created_at: string;
 }
 
+export interface WorkLog {
+  id: number;
+  agent_id: string;
+  action: string;
+  ok: boolean;
+  changed: boolean;
+  summary: string;
+  evidence: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface Task {
+  id: number;
+  agent_id: string;
+  title: string;
+  status: "todo" | "doing" | "done" | "blocked" | "cancelled";
+  result: string | null;
+}
+
+// أسماء أدوات الفريق (agents/supabase/functions/company-clock/tools.ts)
+export const ACTIONS: Record<string, string> = {
+  scan_city: "بحث عن عملاء", review_leads: "مراجعة القايمة", write_message: "كتابة رسالة", pipeline: "متابعة المبيعات",
+  customers: "متابعة الحجوزات", check_site: "فحص الموقع", check_security: "فحص الأمان", audit_pages: "مراجعة الصفحات",
+  check_code: "مراجعة الكود", check_domain: "الدومين", finance: "الحسابات", traffic: "الزوار", projects: "المشاريع",
+  write_document: "مستند", site_change: "تعديل في الموقع",
+};
+
 export interface Lead {
   id: number;
   name: string;

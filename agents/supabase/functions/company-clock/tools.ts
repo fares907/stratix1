@@ -1,0 +1,360 @@
+// أدوات الفريق: كل أداة بتعمل حاجة حقيقية وترجّع دليلها. مفيش أداة بترجع «كلام».
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
+import { type Agent, type Json, clip, hoursAgo, line, llm, similar } from "./shared.ts";
+import {
+  CITIES, REQUIRED_HEADERS, auditHtml, badMessage, leadsFrom, lockPackages, mobile, overpassQuery, waitingBookings, type PageFinding,
+} from "./logic.ts";
+
+export interface Ctx { db: SupabaseClient; agents: Map<string, Agent>; facts: Record<string, string>; today: string }
+export interface Outcome { ok: boolean; changed: boolean; summary: string; evidence?: Json }
+interface Tool { agent: string; needs: string; what: string; args?: string; everyHours?: number; run: (ctx: Ctx, args: Json) => Promise<Outcome> }
+
+const SITE = "https://stratix.website";
+const REPO = "fares907/stratix1";
+const UA = { "User-Agent": "stratix-agents/2.0 (+https://stratix.website)" };
+const get = (url: string, init: RequestInit = {}, ms = 20_000) =>
+  fetch(url, { ...init, headers: { ...UA, ...(init.headers ?? {}) }, signal: AbortSignal.timeout(ms) });
+const github = async (path: string) => {
+  const res = await get(`https://api.github.com/repos/${REPO}${path}`, { headers: { Accept: "application/vnd.github+json" } });
+  if (!res.ok) throw new Error(`GitHub رجّع ${res.status}`);
+  return await res.json();
+};
+
+/** احتياج من رئيس مجلس الإدارة: بيتسجل مرة واحدة طول ما هو مفتوح، ومايتكررش بعد ما يرد عليه بأسبوع */
+export async function raiseNeed(ctx: Ctx, agentId: string, key: string, summary: string, details = ""): Promise<boolean> {
+  const { data: before } = await ctx.db.from("approvals").select("id, status, created_at").eq("kind", "need").eq("payload->>key", key)
+    .order("id", { ascending: false }).limit(1);
+  const last = before?.[0];
+  if (last && (last.status === "pending" || Date.parse(last.created_at) > Date.now() - 7 * 86_400_000)) return false;
+  const { error } = await ctx.db.from("approvals").insert({ agent_id: agentId, kind: "need", summary: line(summary, 300), payload: { key, details: clip(details, 1500) }, reasons: [] });
+  return !error;
+}
+const closeNeed = (ctx: Ctx, key: string) =>
+  ctx.db.from("approvals").update({ status: "executed", decision_note: "اتحلّت", decided_at: new Date().toISOString() })
+    .eq("kind", "need").eq("status", "pending").eq("payload->>key", key);
+
+// ── المبيعات ─────────────────────────────────────────────
+async function scanCity(ctx: Ctx, args: Json): Promise<Outcome> {
+  const { data: done } = await ctx.db.from("work_log").select("evidence, created_at").eq("action", "scan_city").eq("ok", true)
+    .order("id", { ascending: false }).limit(200);
+  const last = new Map<string, number>();
+  for (const r of done ?? []) { const c = String((r.evidence as Json).city); if (!last.has(c)) last.set(c, Date.parse(r.created_at)); }
+  const asked = Object.keys(CITIES).find((c) => c === String(args.city ?? "").trim());
+  // المدينة اللي محدش دوّر فيها، وبعدها الأقدم
+  const city = asked ?? Object.keys(CITIES).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0))[0];
+  let elements: unknown = null;
+  const tries: string[] = [];
+  // GET ومعاه Accept صريح: overpass-api.de كان بيرفض طلب POST من Deno بـ 406
+  for (const url of ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      const res = await get(`${url}?${new URLSearchParams({ data: overpassQuery(CITIES[city]) })}`, { headers: { Accept: "application/json", "Accept-Language": "en" } }, 28_000);
+      const text = await res.text();
+      // السيرفر المزحوم بيرد بصفحة HTML ومعاها 200: ده مش «مفيش نتايج»
+      if (res.ok && text.trimStart().startsWith("{")) { elements = JSON.parse(text).elements; break; }
+      tries.push(`${new URL(url).host}: ${res.ok ? "رد بصفحة خطأ" : res.status}`);
+    } catch (e) { tries.push(`${new URL(url).host}: ${(e as Error).name}`); }
+  }
+  if (!Array.isArray(elements)) return { ok: false, changed: false, summary: `سيرفرات الخريطة الأربعة مش بترد دلوقتي، هجرّب ${city} تاني بعد شوية.`, evidence: { city, names: tries } };
+  const leads = leadsFrom(elements, city);
+  const { data: known } = await ctx.db.from("leads").select("osm_id, phone");
+  const ids = new Set((known ?? []).map((k) => k.osm_id)), phones = new Set((known ?? []).map((k) => mobile(k.phone)).filter(Boolean));
+  const { data: blocked } = await ctx.db.from("suppression_list").select("contact");
+  const no = new Set((blocked ?? []).map((b) => b.contact));
+  const fresh = leads.filter((l) => !ids.has(l.osm_id) && !phones.has(l.phone) && !no.has(l.phone));
+  if (fresh.length) {
+    const { error } = await ctx.db.from("leads").insert(fresh);
+    if (error) throw new Error(error.message);
+  }
+  return {
+    ok: true, changed: fresh.length > 0,
+    summary: fresh.length
+      ? `دوّرت في ${city}: لقيت ${fresh.length} مكان جديد بموبايل ومن غير موقع، أهمهم ${fresh.slice(0, 3).map((l) => l.name).join("، ")}.`
+      : `دوّرت في ${city}: ${elements.length} مكان على الخريطة، ومفيش جديد ينفعنا.`,
+    evidence: { city, places: elements.length, usable: leads.length, added: fresh.length, names: fresh.slice(0, 10).map((l) => l.name) },
+  };
+}
+
+const MAX_WAITING = 20;
+const FOOTER = `فريق STRATIX — ${SITE}\nلو مش حابب نتواصل معاك تاني، رد بكلمة "إلغاء" ومش هنبعتلك تاني.`;
+
+async function writeMessage(ctx: Ctx, args: Json): Promise<Outcome> {
+  const { count: waiting } = await ctx.db.from("outreach_messages").select("id", { count: "exact", head: true }).eq("status", "draft").eq("direction", "out");
+  if ((waiting ?? 0) >= MAX_WAITING && !args.lead_id) {
+    const isNew = await raiseNeed(ctx, "outreach", "send-drafts", `فيه ${waiting} رسالة واتساب جاهزة ومراجَعة مستنية تتبعت من صفحة البريد`,
+      "كل رسالة ليها زرار بيفتح واتساب بالكلام جاهز. وقفنا كتابة رسايل جديدة لحد ما دول يتبعتوا.");
+    return { ok: true, changed: isNew, summary: `عندنا ${waiting} رسالة جاهزة، فمش هكتب زيادة لحد ما تتبعت.`, evidence: { waiting } };
+  }
+  const { data: drafted } = await ctx.db.from("outreach_messages").select("lead_id").eq("direction", "out");
+  const has = new Set((drafted ?? []).map((d) => d.lead_id));
+  let query = ctx.db.from("leads").select("id, name, category, city, address, phone, social_url, priority").not("phone", "is", null);
+  query = args.lead_id ? query.eq("id", Number(args.lead_id)) : query.eq("status", "qualified");
+  const { data: leads } = await query.order("priority", { ascending: false }).order("id").limit(300);
+  let lead = (leads ?? []).find((l) => (args.lead_id || !has.has(l.id)) && mobile(l.phone));
+  let followUp = false;
+  if (!lead) {
+    // متابعة واحدة بس للي اتبعتله من 4 أيام لشهر ومردّش
+    const { data: silent } = await ctx.db.from("leads").select("id, name, category, city, address, phone, social_url, priority").eq("status", "contacted").limit(300);
+    const { data: thread } = await ctx.db.from("outreach_messages").select("lead_id, direction, status, sent_at").in("lead_id", (silent ?? []).map((l) => l.id));
+    lead = (silent ?? []).find((l) => {
+      const mine = (thread ?? []).filter((m) => m.lead_id === l.id && m.status !== "superseded");
+      return mine.length === 1 && mine[0].status === "sent" && mine[0].sent_at < hoursAgo(96) && mine[0].sent_at > hoursAgo(720) && mobile(l.phone);
+    });
+    followUp = Boolean(lead);
+  }
+  if (!lead) return { ok: true, changed: false, summary: "مفيش محل جديد محتاج رسالة دلوقتي.", evidence: { waiting } };
+
+  const { data: recent } = await ctx.db.from("outreach_messages").select("body").eq("direction", "out").order("id", { ascending: false }).limit(5);
+  const old = (recent ?? []).map((r) => String(r.body).split("\n\nفريق STRATIX")[0]);
+  const writer = ctx.agents.get("writer")!;
+  const system = `انتِ ${writer.name}، بتكتبي أول رسالة واتساب من شركة STRATIX (تصميم مواقع في مصر) لصاحب نشاط. ${clip(writer.instructions, 400)}\n` +
+    "عامية مصرية محترمة وطبيعية زي بني آدم بيكتب بإيده. 4 لـ 6 سطور قصيرة، من 200 لـ 500 حرف.\n" +
+    "الترتيب: تحية باسم المكان، ثم فايدة واحدة محددة للنشاط ده بالذات (مثال: العيادة: المواعيد والحجز، المطعم: المنيو والمكان والطلب، الورشة: الخدمات والصور)، ثم إن الأسعار بتبدأ من 2000 جنيه، ثم سؤال واحد سهل الرد عليه.\n" +
+    "ممنوع: خصم، «مجانًا»، ضمان، أول مركز، ميعاد تسليم، أي رقم غير 2000، أي لينك، أعمال سابقة، ادعاء إنك زرت المكان أو زبون عنده، وأي كلام مش مؤكد عن المكان.";
+  const ask = `المكان: ${lead.name}\nالنشاط: ${String(lead.category).replace("shop:", "محل ")}\nالمدينة: ${lead.city}${lead.address ? `، ${lead.address}` : ""}\n` +
+    (followUp ? "دي متابعة: بعتنالهم رسالة قبل كده ومردّوش. فكّريهم بلطف بفايدة مختلفة، ومن غير عتاب.\n" : "") +
+    `المؤكد بس: مالقيناش له موقع مسجّل على الخريطة.${lead.social_url ? " وعنده صفحة سوشيال." : ""}\n` +
+    (old.length ? `رسايل سابقة (ماتقلّديش جملها):\n${old.map((o) => `- ${line(o, 160)}`).join("\n")}\n` : "") +
+    'ردي بـ JSON: {"message": "نص الرسالة بسطورها"}';
+  let body = "", why = "";
+  for (let i = 0; i < 3; i++) {
+    const out = await llm(ctx.db, "writer", system, ask + (why ? `\n\nالمحاولة اللي فاتت اترفضت: ${why}. صلّحيها:\n${body}` : ""), { max: 600 });
+    body = clip(out.message, 900).replace(/[*_#`]/g, "");
+    why = badMessage(body, lead.name) ?? (old.some((o) => similar(o, body) > 0.75) ? "شبه رسالة اتبعتت قبل كده" : "");
+    if (!why && i < 2) {
+      // سلمى بتراجع زي صاحب المحل ما هيقراها
+      const verdict = await llm(ctx.db, "critic",
+        "انتي سلمى، بتراجعي رسايل المبيعات قبل ما تطلع. دققي في: عربي مكسور أو كلمة غلط، معلومة متألفة عن المكان، كلام إعلانات محفوظ، فايدة مش مناسبة للنشاط. ردي بـ JSON بس.",
+        `المكان: ${lead.name} (${lead.category})\nالرسالة:\n${body}\n\n{"ok": true أو false, "problem": "المشكلة في جملة أو فاضي"}`, { max: 200, effort: "low" });
+      if (verdict.ok === false && line(verdict.problem, 200)) { why = line(verdict.problem, 200); continue; }
+    }
+    if (!why) break;
+  }
+  if (why) return { ok: false, changed: false, summary: `رسالة ${lead.name} ماعدّتش المراجعة (${why})، هحاول تاني بعدين.`, evidence: { lead_id: lead.id, why } };
+  const { error } = await ctx.db.from("outreach_messages").insert({
+    lead_id: lead.id, agent_id: "writer", channel: "whatsapp", direction: "out", status: "draft", body: `${body}\n\n${FOOTER}`,
+  });
+  if (error) throw new Error(error.message);
+  return { ok: true, changed: true, summary: `كتبت ${followUp ? "متابعة" : "رسالة"} لـ«${lead.name}» (${lead.city})، وسلمى راجعتها، وجاهزة للإرسال من صفحة البريد.`, evidence: { lead_id: lead.id, name: lead.name, message: body } };
+}
+
+// هاني: بيراجع القايمة كلها، واللي مانقدرش نكلمه بيتشال من طابور الكتابة
+async function reviewLeads(ctx: Ctx): Promise<Outcome> {
+  const { data } = await ctx.db.from("leads").select("id, name, phone, status").in("status", ["new", "qualified"]).order("id").limit(1000);
+  const { data: blocked } = await ctx.db.from("suppression_list").select("contact");
+  const no = new Set((blocked ?? []).map((b) => b.contact)), seen = new Set<string>();
+  const reject: string[] = [], accept: number[] = [];
+  for (const l of data ?? []) {
+    const phone = mobile(l.phone);
+    const why = !phone ? "مفيش رقم موبايل ينفع واتساب" : seen.has(phone) ? "رقم متكرر مع محل تاني" : no.has(phone) ? "طلب مانكلموش" : null;
+    if (phone) seen.add(phone);
+    if (why) { await ctx.db.from("leads").update({ status: "rejected", notes: why }).eq("id", l.id); reject.push(l.name); }
+    else if (l.status === "new") accept.push(l.id);
+  }
+  if (accept.length) await ctx.db.from("leads").update({ status: "qualified" }).in("id", accept);
+  const total = data?.length ?? 0;
+  return {
+    ok: true, changed: reject.length + accept.length > 0,
+    summary: `راجعت ${total} محل في القايمة: ${total - reject.length} نقدر نكلمهم على واتساب${reject.length ? `، وشلت ${reject.length} رقمهم مش نافع` : ""}.`,
+    evidence: { total, rejected: reject.slice(0, 20), accepted: accept.length },
+  };
+}
+
+async function pipeline(ctx: Ctx): Promise<Outcome> {
+  const count = async (status: string) => (await ctx.db.from("leads").select("id", { count: "exact", head: true }).eq("status", status)).count ?? 0;
+  const [qualified, contacted, replied, interested, won] = await Promise.all(["qualified", "contacted", "replied", "interested", "won"].map(count));
+  const { count: ready } = await ctx.db.from("outreach_messages").select("id", { count: "exact", head: true }).eq("status", "draft").eq("direction", "out");
+  const { data: sent } = await ctx.db.from("outreach_messages").select("lead_id, sent_at").eq("status", "sent").eq("direction", "out");
+  const week = (sent ?? []).filter((s) => s.sent_at && s.sent_at > hoursAgo(168)).length;
+  if ((ready ?? 0) >= 5) {
+    await raiseNeed(ctx, "outreach", "send-drafts", `فيه ${ready} رسالة واتساب جاهزة ومراجَعة مستنية تتبعت من صفحة البريد`, "كل رسالة ليها زرار بيفتح واتساب بالكلام جاهز.");
+  } else if (!ready) await closeNeed(ctx, "send-drafts");
+  return {
+    ok: true, changed: false,
+    summary: `العملاء المحتملين: ${qualified} جاهزين للكتابة، ${ready ?? 0} رسالة مستنية الإرسال، ${week} اتبعتوا الأسبوع ده، ${contacted} مستنيين رد، ${replied + interested} ردّوا، ${won} اتفقوا.`,
+    evidence: { qualified, ready, sent_week: week, contacted, replied, interested, won },
+  };
+}
+
+async function customers(ctx: Ctx): Promise<Outcome> {
+  const waiting = waitingBookings(ctx.facts.projects ?? ctx.facts.support ?? "", ctx.today);
+  let raised = 0;
+  for (const b of waiting) {
+    if (await raiseNeed(ctx, "support", `booking:${b.id}`, `عميل حجز من الموقع ولسه محدش كلّمه: ${b.name} (${b.id}) من ${b.days} يوم`,
+      "افتح لوحة الموقع (/admin) ← الحجوزات، كلّمه، وغيّر حالته لـ«اتكلمنا معاه».")) raised++;
+  }
+  return waiting.length
+    ? { ok: true, changed: raised > 0, summary: `${waiting.length} حجز مستني حد يكلّم صاحبه: ${waiting.map((b) => `${b.name} من ${b.days} يوم`).join("، ")}.`, evidence: { waiting } }
+    : { ok: true, changed: false, summary: "مفيش حجز مستني رد." };
+}
+
+// ── الموقع ───────────────────────────────────────────────
+async function checkSite(ctx: Ctx): Promise<Outcome> {
+  const pages: Json[] = [];
+  const bad: string[] = [];
+  for (const [path, label] of [["/", "الرئيسية"], ["/en", "النسخة الإنجليزي"], ["/track", "تتبّع الطلب"], ["/pay", "الدفع"], ["/hq/", "لوحة الفريق"], ["/sitemap.xml", "خريطة الموقع"], ["/api/health", "قاعدة البيانات"]]) {
+    let status = 0, ms = 0, ok = false;
+    for (let i = 0; i < 2 && !ok; i++) {
+      const started = Date.now();
+      try {
+        const res = await get(SITE + path, {}, 8_000);
+        const text = await res.text();
+        ms = Date.now() - started; status = res.status;
+        ok = path === "/api/health" ? text.includes('"ok":true') : res.ok && (path.endsWith(".xml") ? text.includes("<urlset") : text.includes("STRATIX"));
+      } catch { ms = Date.now() - started; status = 0; }
+    }
+    pages.push({ path, status, ms, ok });
+    if (!ok) bad.push(`${label} (${status || "مابتردش"})`);
+    else if (ms > 3000) bad.push(`${label} بطيئة (${(ms / 1000).toFixed(1)} ثانية)`);
+  }
+  const avg = Math.round(pages.reduce((n, p) => n + Number(p.ms), 0) / pages.length);
+  await ctx.db.from("site_checks").insert({ kind: "quick", ok: !bad.length, details: pages.map((p) => ({ owner: "uptime", severity: p.ok ? "ok" : "critical", text: `${p.path}: ${p.status} في ${p.ms} مللي ثانية` })) });
+  const down = pages.filter((p) => !p.ok).map((p) => p.path);
+  if (down.length) await raiseNeed(ctx, "uptime", `down:${down.join(",")}`, `فيه مشكلة في الموقع: ${bad.join("، ")}`);
+  return bad.length
+    ? { ok: true, changed: true, summary: `دخلت على ${pages.length} صفحات في الموقع ولقيت: ${bad.join("، ")}.`, evidence: { pages } }
+    : { ok: true, changed: false, summary: `دخلت على ${pages.length} صفحات في الموقع وكلها شغالة، متوسط الرد ${avg} مللي ثانية.`, evidence: { pages, avg } };
+}
+
+async function checkSecurity(ctx: Ctx): Promise<Outcome> {
+  const bad: string[] = [], good: string[] = [];
+  const home = await get(SITE);
+  await home.body?.cancel();
+  const missing = Object.entries(REQUIRED_HEADERS).filter(([h]) => !home.headers.has(h)).map(([, n]) => n);
+  missing.length ? bad.push(`حمايات ناقصة: ${missing.join("، ")}`) : good.push("حمايات المتصفح الخمسة شغالة");
+  const exposed: string[] = [];
+  const secretPaths = ["/.env", "/.git/config", "/.git/HEAD", "/package.json", "/pnpm-lock.yaml", "/server/_core/index.ts", "/backup.sql", "/drizzle.config.ts", "/dist/index.js"];
+  for (const p of secretPaths) {
+    const r = await get(SITE + p, { redirect: "manual" }).catch(() => null);
+    if (r?.status === 200 && !/<html|<!doctype/i.test((await r.text()).slice(0, 500))) exposed.push(p);
+  }
+  exposed.length ? bad.push(`ملفات سرّية مكشوفة: ${exposed.join("، ")}`) : good.push(`${secretPaths.length} ملفات سرّية جرّبت أفتحها وكلها مقفولة`);
+  // من غير تسجيل دخول: لوحة الأدمن وأرقام الشركة لازم يرفضوا
+  for (const p of ["/api/trpc/adminBookings.stats", "/api/trpc/adminLedger.stats", "/api/agents/facts"]) {
+    const r = await get(SITE + p).catch(() => null);
+    await r?.body?.cancel();
+    if (r?.status === 200) bad.push(`${p} بيرد من غير تسجيل دخول`);
+  }
+  if (!bad.some((b) => b.includes("من غير تسجيل"))) good.push("بيانات الإدارة بترفض أي حد من غير تسجيل دخول");
+  const vulnerable: Json[] = [];
+  const lock = await get(`https://raw.githubusercontent.com/${REPO}/main/pnpm-lock.yaml`);
+  const packages = lock.ok ? lockPackages(await lock.text()) : [];
+  if (packages.length) {
+    const res = await get("https://api.osv.dev/v1/querybatch", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queries: packages.slice(0, 1000).map((p) => ({ package: { name: p.name, ecosystem: "npm" }, version: p.version })) }),
+    }, 40_000);
+    if (res.ok) ((await res.json()).results as Json[]).forEach((r, i) => { if ((r?.vulns as unknown[])?.length) vulnerable.push({ ...packages[i], ids: (r.vulns as Json[]).map((v) => v.id) }); });
+    vulnerable.length ? bad.push(`${vulnerable.length} مكتبة فيها ثغرة معروفة: ${vulnerable.slice(0, 5).map((v) => `${v.name} ${v.version}`).join("، ")}`) : good.push(`${packages.length} مكتبة اتفحصت ومفيش ثغرة معروفة`);
+  } else bad.push("ماقدرتش أقرا قايمة المكتبات");
+  await ctx.db.from("site_checks").insert({ kind: "full", ok: !bad.length, details: [...bad.map((t) => ({ owner: "security", severity: "critical", text: t })), ...good.map((t) => ({ owner: "security", severity: "ok", text: t }))] });
+  if (exposed.length || vulnerable.length) await raiseNeed(ctx, "security", vulnerable.length ? "vulnerable-packages" : "exposed-files", bad.join("؛ "), JSON.stringify(vulnerable.slice(0, 20)));
+  else await closeNeed(ctx, "vulnerable-packages");
+  return { ok: true, changed: bad.length > 0, summary: bad.length ? `فحصت أمان الموقع ولقيت: ${bad.join("؛ ")}.` : `فحصت أمان الموقع: ${good.join("، ")}.`, evidence: { bad, good, vulnerable, packages: packages.length } };
+}
+
+async function auditPages(ctx: Ctx): Promise<Outcome> {
+  const findings: PageFinding[] = [];
+  for (const path of ["/", "/en"]) findings.push(...auditHtml(await (await get(SITE + path)).text(), path));
+  // كل ملاحظة بتتحول لتعديل حقيقي على الموقع: أحمد بيفتح بيه Pull Request
+  let queued = 0;
+  for (const f of findings.slice(0, 3)) {
+    const { data: before } = await ctx.db.from("tasks").select("id").eq("action", "site_change").eq("args->>key", f.key).limit(1);
+    if (before?.length) continue;
+    await ctx.db.from("tasks").insert({ agent_id: "developer", title: `تعديل في الموقع: ${f.text}`, details: `الصفحة ${f.key.split(":")[0]}`, status: "todo", action: "site_change", args: { key: f.key, request: `في صفحة ${f.key.split(":")[0]}: ${f.text}` }, due_date: ctx.today });
+    queued++;
+  }
+  return findings.length
+    ? { ok: true, changed: queued > 0, summary: `راجعت الصفحة العربي والإنجليزي زي ما جوجل بيشوفهم: ${findings.map((f) => `${f.text} (${f.key.split(":")[0]})`).join("؛ ")}.${queued ? ` سجّلت ${queued} تعديل على الموقع.` : ""}`, evidence: { findings, queued } }
+    : { ok: true, changed: false, summary: "راجعت الصفحة العربي والإنجليزي زي ما جوجل بيشوفهم: العنوان والوصف والصور والبيانات المنظّمة كلها سليمة.", evidence: { findings } };
+}
+
+async function checkCode(ctx: Ctx): Promise<Outcome> {
+  const pulls = (await github("/pulls?state=open&per_page=20")) as Json[];
+  const rows: Json[] = [];
+  for (const p of pulls.slice(0, 6)) {
+    const runs = ((await github(`/commits/${(p.head as Json).sha}/check-runs`)).check_runs ?? []) as Json[];
+    const failed = runs.filter((r) => r.conclusion === "failure").map((r) => r.name);
+    rows.push({ number: p.number, title: line(p.title, 120), url: p.html_url, failed, pending: runs.some((r) => r.status !== "completed"), days: Math.floor((Date.now() - Date.parse(String(p.created_at))) / 86_400_000) });
+  }
+  const main = ((await github("/commits/main/check-runs")).check_runs ?? []) as Json[];
+  const broken = main.filter((r) => r.conclusion === "failure").map((r) => String(r.name));
+  const failing = rows.filter((r) => (r.failed as unknown[]).length), ready = rows.filter((r) => !(r.failed as unknown[]).length && !r.pending);
+  let raised = false;
+  for (const r of ready.filter((r) => Number(r.days) >= 1)) raised = await raiseNeed(ctx, "reviewer", `merge:${r.number}`, `تعديل جاهز على الموقع مستني موافقتك: ${r.title}`, String(r.url)) || raised;
+  const parts = [
+    broken.length ? `الاختبارات على النسخة الأساسية واقعة (${broken.join("، ")})` : "الاختبارات على النسخة الأساسية ناجحة",
+    `${rows.length} تعديل مفتوح`, ...(failing.length ? [`${failing.length} منهم اختباراته واقعة (${failing.map((r) => `#${r.number}`).join("، ")})`] : []),
+    ...(ready.length ? [`${ready.length} جاهز للنشر (${ready.map((r) => `#${r.number}`).join("، ")})`] : []),
+  ];
+  return { ok: true, changed: raised || broken.length > 0, summary: `راجعت كود الموقع على GitHub: ${parts.join("، ")}.`, evidence: { pulls: rows, broken } };
+}
+
+async function checkDomain(ctx: Ctx): Promise<Outcome> {
+  const res = await get("https://rdap.org/domain/stratix.website");
+  if (!res.ok) throw new Error(`RDAP ${res.status}`);
+  const event = ((await res.json()).events as Json[]).find((e) => e.eventAction === "expiration");
+  if (!event) return { ok: false, changed: false, summary: "ماقدرتش أعرف تاريخ انتهاء الدومين." };
+  const days = Math.floor((Date.parse(String(event.eventDate)) - Date.now()) / 86_400_000);
+  if (days < 45) await raiseNeed(ctx, "infra", "domain-renewal", `دومين stratix.website هيخلص بعد ${days} يوم، جدّده`);
+  return { ok: true, changed: days < 45, summary: `الدومين stratix.website ساري ${days} يوم (لحد ${String(event.eventDate).slice(0, 10)}).`, evidence: { days, until: event.eventDate } };
+}
+
+const fromFacts = (key: string, label: string) => (ctx: Ctx): Promise<Outcome> => {
+  const text = ctx.facts[key];
+  const at = String(ctx.facts._at ?? "").slice(0, 16).replace("T", " ");
+  return Promise.resolve(text ? { ok: true, changed: false, summary: `${label} (آخر تحديث ${at}): ${line(text, 700)}`, evidence: { text, at } } : { ok: false, changed: false, summary: `${label}: الأرقام مش متاحة دلوقتي.` });
+};
+
+async function writeDocument(ctx: Ctx, args: Json): Promise<Outcome> {
+  const title = line(args.title ?? args.request, 200);
+  if (!title) return { ok: false, changed: false, summary: "مفيش عنوان للمطلوب." };
+  const agent = ctx.agents.get(String(args._agent)) ?? ctx.agents.get("ceo")!;
+  const { data: log } = await ctx.db.from("work_log").select("agent_id, summary, created_at").order("id", { ascending: false }).limit(25);
+  const known = `أرقامك: ${clip(ctx.facts[agent.id] ?? ctx.facts.ceo, 1600)}\n\nآخر شغل اتعمل فعلًا:\n${(log ?? []).map((l) => `- ${ctx.agents.get(l.agent_id)?.name}: ${line(l.summary, 220)}`).join("\n")}`;
+  const system = `انت ${agent.name}، ${agent.title} في STRATIX (تصميم مواقع في مصر، الأسعار من 2000 لـ 3000 جنيه). بتكتب لرئيس مجلس الإدارة بفصحى واضحة ومهنية. كل رقم أو حدث لازم يكون من البيانات، واللي مش موجود قول إنه مش متاح. رد بـ JSON بس.`;
+  const draft = await llm(ctx.db, agent.id, system, `المطلوب: ${title}\n${clip(args.details, 1500)}\n\nالبيانات:\n${known}\n\nاكتب المستند كامل وجاهز للاستخدام: {"document": "..."}`, { tier: "decide", effort: "high", max: 2200 });
+  let text = clip(draft.document, 8000);
+  if (text.length < 60) throw new Error("مستند فاضي");
+  const review = await llm(ctx.db, "critic", "انتي سلمى الناقدة. قارني المستند بالبيانات وصلّحي أي رقم أو حدث مش موجود فيها، وأي وعد مش واقعي، وأي نقص عن المطلوب. رد بـ JSON بس.",
+    `المطلوب: ${title}\n\nالبيانات:\n${known}\n\nالمستند:\n${text}\n\n{"final": "النسخة النهائية كاملة"}`, { max: 2200 }).catch(() => ({} as Json));
+  const fixed = clip(review.final, 8000);
+  if (fixed.length > text.length * 0.6) text = fixed;
+  return { ok: true, changed: true, summary: `كتبت «${title}» وراجعته سلمى.`, evidence: { document: text } };
+}
+
+export const TOOLS: Record<string, Tool> = {
+  scan_city: { agent: "scout", needs: "osm_search", what: "يدوّر في مدينة على أماكن مالهاش موقع ويضيفها للقايمة", args: `city: ${Object.keys(CITIES).join("، ")}`, everyHours: 1.5, run: scanCity },
+  review_leads: { agent: "qualifier", needs: "update_leads", what: "يراجع قايمة المحلات ويشيل اللي رقمه مش نافع أو متكرر", everyHours: 12, run: reviewLeads },
+  write_message: { agent: "writer", needs: "draft_message", what: "يكتب رسالة واتساب لمحل من القايمة ويراجعها ويجهّزها للإرسال", args: "lead_id (اختياري)", everyHours: 0.5, run: writeMessage },
+  pipeline: { agent: "outreach", needs: "read_leads", what: "يعدّ العملاء المحتملين في كل مرحلة ويطلب إرسال الجاهز", everyHours: 6, run: pipeline },
+  customers: { agent: "support", needs: "view_bookings", what: "يشوف الحجوزات اللي محدش رد على أصحابها وينبّه عليها", everyHours: 4, run: customers },
+  check_site: { agent: "uptime", needs: "web_check", what: "يدخل على كل صفحات الموقع ويقيس سرعتها ويتأكد إنها شغالة", everyHours: 2, run: checkSite },
+  check_security: { agent: "security", needs: "web_check", what: "يفحص حماية الموقع والملفات السرّية وثغرات المكتبات", everyHours: 24, run: checkSecurity },
+  audit_pages: { agent: "developer", needs: "web_check", what: "يراجع صفحات الموقع زي جوجل، وأي عيب يسجّله تعديل", everyHours: 24, run: auditPages },
+  check_code: { agent: "reviewer", needs: "read_repo", what: "يراجع التعديلات المفتوحة والاختبارات على GitHub", everyHours: 12, run: checkCode },
+  check_domain: { agent: "infra", needs: "read_infra", what: "يعرف الدومين هيخلص إمتى", everyHours: 72, run: checkDomain },
+  finance: { agent: "finance", needs: "view_finance", what: "يقرا أرقام الدخل والمصاريف والتحصيل", run: fromFacts("finance", "الحسابات") },
+  traffic: { agent: "analytics", needs: "view_stats", what: "يقرا عدد زوار الموقع ومصدرهم", run: fromFacts("analytics", "الزوار") },
+  projects: { agent: "projects", needs: "view_bookings", what: "يقرا الحجوزات ومراحل المشاريع", run: fromFacts("projects", "المشاريع") },
+  write_document: { agent: "*", needs: "", what: "يكتب مستند (تقرير، خطة، نص) من البيانات الحقيقية", args: "title, details", run: writeDocument },
+};
+// تعديل الموقع مابيتنفذش هنا: محتاج الكود نفسه والاختبارات، فبيتعمل على GitHub (stratix_agents/sitechange.py)
+export const SITE_CHANGE = { agent: "developer", needs: "open_pull_request", what: "يعدّل في شكل الموقع أو كلامه، ويختبر التعديل ويفتح بيه Pull Request مستني الموافقة", args: "request: التعديل المطلوب بالتفصيل" };
+
+export const catalog = () => [...Object.entries(TOOLS), ["site_change", SITE_CHANGE] as const]
+  .map(([k, t]) => `- ${k} (${t.agent === "*" ? "أي موظف" : t.agent}): ${t.what}${t.args ? ` | ${t.args}` : ""}`).join("\n");
+
+/** بيشغّل أداة ويسجّل اللي حصل فعلًا، نجح أو فشل */
+export async function runTool(ctx: Ctx, action: string, args: Json, by?: string, taskId: number | null = null): Promise<Outcome> {
+  const tool = TOOLS[action];
+  if (!tool) return { ok: false, changed: false, summary: `مفيش أداة اسمها ${action}` };
+  const who = tool.agent === "*" ? (by && ctx.agents.has(by) ? by : "ceo") : tool.agent;
+  const agent = ctx.agents.get(who);
+  if (!agent || agent.status !== "active") return { ok: false, changed: false, summary: `${agent?.name ?? who} موقوف عن الشغل دلوقتي.` };
+  if (tool.needs && !(agent.tools ?? []).some((t) => t === tool.needs || t === "read_all")) return { ok: false, changed: false, summary: `${agent.name} مش معاه صلاحية للحاجة دي.` };
+  let out: Outcome;
+  try { out = await tool.run(ctx, { ...args, _agent: who }); }
+  catch (e) { out = { ok: false, changed: false, summary: `${tool.what}: ماكملتش (${line((e as Error).message, 160)}).` }; }
+  await ctx.db.from("work_log").insert({ agent_id: who, action, ok: out.ok, changed: out.changed, summary: line(out.summary, 1200), evidence: out.evidence ?? {}, task_id: taskId });
+  return out;
+}

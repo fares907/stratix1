@@ -9,9 +9,11 @@ import { createAgentsFactsHandler } from "../agentsFacts";
 import { serveStatic, setupVite } from "./vite";
 import { createSecurityHeaders } from "./securityHeaders";
 import { assertProductionSecrets } from "./env";
-import { API_RATE_LIMIT, STATIC_RATE_LIMIT, createRateLimiter } from "./rateLimit";
+import { API_RATE_LIMIT, MAX_API_BATCH, STATIC_RATE_LIMIT, createRateLimiter } from "./rateLimit";
 import { requireCloudflareOrigin } from "./origin";
-import { maintenanceGate } from "../maintenance";
+import { getMaintenance, maintenanceGate } from "../maintenance";
+import { createHealthHandler } from "../health";
+import { countViews, flushTraffic, startTrafficFlush } from "../traffic";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -58,10 +60,16 @@ async function startServer() {
     createExpressMiddleware({
       router: appRouter,
       createContext,
+      // One HTTP request counts once in the limiter above, whatever it carries. Without a
+      // cap a single request could smuggle in thousands of calls and drain the database pool.
+      maxBatchSize: MAX_API_BATCH,
     })
   );
   // Read-only company numbers for the AI agents team (GitHub OIDC only; see agentsFacts.ts).
   app.get("/api/agents/facts", createRateLimiter(API_RATE_LIMIT), createAgentsFactsHandler());
+  app.get("/api/health", createRateLimiter(API_RATE_LIMIT), createHealthHandler());
+  // Visitor totals, counted as the page is served (see traffic.ts).
+  app.use(countViews());
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
@@ -84,6 +92,10 @@ async function startServer() {
   server.requestTimeout = 30_000;
   server.keepAliveTimeout = 15_000;
 
+  startTrafficFlush();
+  // Know the maintenance flag before the first visitor asks for a page.
+  void getMaintenance();
+
   server.listen(port, () => {
     console.log(`Server running on http://localhost:${port}/`);
   });
@@ -93,7 +105,10 @@ async function startServer() {
   // first lets in-flight bookings finish writing.
   const shutdown = (signal: string) => {
     console.log(`[Server] ${signal} received, draining connections`);
-    server.close(() => process.exit(0));
+    server.close(() => {
+      void flushTraffic().finally(() => process.exit(0));
+    });
+    server.closeIdleConnections();
     setTimeout(() => {
       console.warn("[Server] Forcing exit after drain timeout");
       process.exit(0);

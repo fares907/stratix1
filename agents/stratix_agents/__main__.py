@@ -7,6 +7,8 @@
   python -m stratix_agents evening   اجتماع آخر اليوم ← التقرير اليومي ← تليجرام
   python -m stratix_agents inbox     يدوّر على عملاء ويبعتلهم، ويقرا الردود وينفّذ الموافقات (كل ساعتين)
   python -m stratix_agents sales     نفس inbox (للتشغيل اليدوي)
+  python -m stratix_agents sitechange  أحمد ياخد أول تعديل مطلوب على الموقع ويجهّزه (sitechange.py)
+  python -m stratix_agents sitechange-apply / sitechange-publish   اختباره وفتح الـ Pull Request
   python -m stratix_agents report    يعيد كتابة تقرير النهارده وملف الـ PDF
 
 كل خطوة مستقلة: لو واحدة وقعت، الباقي بيكمل، والخطأ بيتسجل في غرفة الاجتماعات.
@@ -23,7 +25,7 @@ from pathlib import Path
 import httpx
 
 from . import config as config_mod
-from . import devteam, meeting, notify, pdfreport, report, sales, scout, site, sitedb, work
+from . import devteam, meeting, notify, pdfreport, report, sales, scout, site, sitechange, sitedb, work
 from .mailer import Mailer
 from .router import Halted
 from .runtime import Company, from_env, within_working_hours
@@ -72,6 +74,29 @@ def _save_facts(company: Company, facts: dict[str, str]) -> None:
         "key": "latest_facts",
         "value": {**facts, "_at": datetime.now(timezone.utc).isoformat()},
     }], on_conflict="key")
+
+
+def _merge_facts(company: Company, extra: dict[str, str]) -> None:
+    """يحدّث أرقام الموقع بس، ويسيب باقي الأرقام زي ما هي."""
+    rows = company.store.select("company_settings", key="latest_facts")
+    old = dict((rows[0].get("value") or {}) if rows else {})
+    keep = {k: v for k, v in old.items() if k not in ("developer", "reviewer")}
+    _save_facts(company, {**old, **{k: v for k, v in extra.items() if k in keep or k not in old}})
+
+
+def _sales(company: Company, mailer: Mailer | None) -> None:
+    """البحث والتأهيل ورسايل الواتساب شغل ساعة الشركة (tools.ts). هنا الإيميل بس، أو كله لو الساعة واقفة."""
+    if not _clock_alive(company):
+        scout_agent = company.agent("scout")
+        if scout_agent:
+            _step(company, "الكشّاف", scout.run, scout_agent)
+        _step(company, "التأهيل", sales.qualify, company)
+        _step(company, "الرسايل", sales.outreach, company, mailer)
+    elif mailer:
+        _step(company, "إيميلات العملاء", lambda: sales.outreach(company, mailer, email_only=True))
+    if mailer:
+        _step(company, "الوارد", sales.inbox, company, mailer)
+    _step(company, "تنفيذ الموافقات", sales.execute_approved, company, mailer)
 
 
 def _github(company: Company) -> devteam.GitHub | None:
@@ -202,14 +227,7 @@ def cmd_morning(cfg: config_mod.Config) -> None:
         _step(company, "تنفيذ المهام", work.do_open_tasks, company, facts)
 
     # بعد الاجتماع: الكشّاف (سيرفرات الخريطة ممكن تبقى مزحومة، فليه وقت محدود)
-    scout_agent = company.agent("scout")
-    if scout_agent:
-        _step(company, "الكشّاف", scout.run, scout_agent)
-    _step(company, "التأهيل", sales.qualify, company)
-    _step(company, "الرسايل", sales.outreach, company, mailer)
-    if mailer:
-        _step(company, "الوارد", sales.inbox, company, mailer)
-    _step(company, "تنفيذ الموافقات", sales.execute_approved, company, mailer)
+    _sales(company, mailer)
 
     if gh and checks:
         _step(company, "Issues", devteam.file_issues, company, gh, checks.problems)
@@ -265,14 +283,11 @@ def cmd_inbox(cfg: config_mod.Config) -> None:
     """بيشتغل كذا مرة في اليوم: المبيعات (دوّر على عملاء وابعتلهم في حدود اليوم) + الوارد + الموافقات."""
     company = from_env()
     mailer = _mailer(company.env)
-    scout_agent = company.agent("scout")
-    if scout_agent:
-        _step(company, "الكشّاف", scout.run, scout_agent)
-    _step(company, "التأهيل", sales.qualify, company)
-    _step(company, "الرسايل", sales.outreach, company, mailer)
-    if mailer:
-        _step(company, "الوارد", sales.inbox, company, mailer)
-    _step(company, "تنفيذ الموافقات", sales.execute_approved, company, mailer)
+    _sales(company, mailer)
+    # أرقام جديدة كذا مرة في اليوم: الحجز الجديد بيوصل لمنى في ساعتين مش تاني يوم
+    extra = _step(company, "أرقام الموقع", _site_db_facts, company) or {}
+    if extra:
+        _step(company, "حفظ الأرقام", _merge_facts, company, extra)
     _step(company, "إشعارات", _notify_new_approvals, company)
 
 
@@ -286,7 +301,25 @@ def cmd_report(cfg: config_mod.Config) -> None:
         _step(company, "PDF التقرير", pdfreport.attach, company, daily)
 
 
+def cmd_sitechange(cfg: config_mod.Config) -> None:
+    company = from_env()
+    _step(company, "تعديل الموقع", sitechange.propose, company, _github(company), sitechange.out_path())
+
+
+def cmd_sitechange_apply(cfg: config_mod.Config) -> None:
+    print("اتعدّل:", "، ".join(sitechange.apply(sitechange.out_path())))
+
+
+def cmd_sitechange_publish(cfg: config_mod.Config) -> None:
+    company = from_env()
+    if company.store.is_halted():
+        raise Halted("الشركة واقفة بأمر رئيس مجلس الإدارة")
+    print(sitechange.publish(company, _github(company), sitechange.out_path(),
+                             os.environ.get("VERIFIED") == "success", os.environ.get("RUN_URL", "")))
+
+
 COMMANDS = {
+    "sitechange": cmd_sitechange, "sitechange-apply": cmd_sitechange_apply, "sitechange-publish": cmd_sitechange_publish,
     "check": cmd_check, "seed": cmd_seed, "models": cmd_models,
     "probe": cmd_probe, "morning": cmd_morning, "evening": cmd_evening, "inbox": cmd_inbox,
     "sales": cmd_inbox, "report": cmd_report,

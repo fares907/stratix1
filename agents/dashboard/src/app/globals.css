@@ -360,3 +360,51 @@ button.mic.on { background: var(--danger); border-color: transparent; color: whi
 @media (prefers-reduced-motion: reduce) { .call-orb { animation: none !important; } }
 .mic-level { width: 180px; height: 6px; margin: 6px auto 10px; border-radius: 999px; background: oklch(1 0 0 / 10%); overflow: hidden; }
 .mic-level span { display: block; height: 100%; background: var(--gradient); transition: width 0.1s linear; }
+
+/* ── الصفحة الرئيسية ─────────────────────────────────────── */
+.plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.plain-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.need { border-color: oklch(0.82 0.15 80 / 30%); }
+.need-text { margin: 10px 0; font-weight: 500; overflow-wrap: anywhere; }
+.msg-text, .bubble { overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--signal-bright); outline-offset: 2px; }
+
+/* ── الموبايل: شريط تنقّل تحت الإيد بدل القايمة اللي بتتسحب ── */
+.dock, .sheet-back { display: none; }
+@media (max-width: 900px) {
+  .sidebar .nav { display: none; }
+  .main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stat { padding: 12px 14px; }
+  .stat-value { font-size: 1.45rem; }
+  .msg { padding: 12px 4px; gap: 10px; }
+  button, .btn { min-height: 42px; }
+  input, select, textarea { font-size: 16px; }
+  .segmented { display: flex; }
+  .segmented button { flex: 1 1 auto; }
+  .dock {
+    position: fixed; z-index: 30; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    background: oklch(0.15 0.032 278 / 97%); border-top: 1px solid var(--line-strong);
+  }
+  .dock > * {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 52px;
+    padding: 4px; border: 0; border-radius: 12px; background: transparent; color: var(--paper-muted); font-size: 0.74rem; font-weight: 500;
+  }
+  .dock > *:hover { text-decoration: none; background: transparent; }
+  .dock .active { color: var(--paper); background: oklch(0.64 0.25 293 / 22%); }
+  .dock .nav-badge { position: absolute; top: 2px; inset-inline-start: calc(50% + 6px); margin: 0; min-width: 18px; padding: 0 5px; font-size: 0.68rem; }
+  .sheet-back { position: fixed; z-index: 25; inset: 0; display: flex; align-items: flex-end; background: oklch(0.08 0.02 278 / 65%); }
+  .sheet {
+    width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+    padding: 16px 14px calc(84px + env(safe-area-inset-bottom)); background: var(--ink-soft);
+    border-top: 1px solid var(--line-strong); border-radius: 20px 20px 0 0;
+  }
+  .sheet a {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 76px; text-align: center;
+    border-radius: 14px; background: var(--ink-raised); color: var(--paper); font-size: 0.82rem;
+  }
+  .sheet a.active { box-shadow: inset 0 0 0 1px var(--signal); }
+  /* الشات: ياخد طول الشاشة الفعلي (dvh بيحسب شريط المتصفح والكيبورد) */
+  .chat-window { height: calc(100dvh - 300px); min-height: 360px; }
+}

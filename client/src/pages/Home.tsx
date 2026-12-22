@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import type { FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import MobileDock from "@/components/MobileDock";
 import SplashScreen from "@/components/SplashScreen";
 import StratixChat from "@/components/StratixChat";
 import WhatsAppButton from "@/components/WhatsAppButton";
@@ -661,6 +662,7 @@ export default function Home() {
 
         <StratixChat />
         <WhatsAppButton />
+        <MobileDock />
       </div>
     </>
   );

@@ -98,7 +98,7 @@ def _write(company: Company, writer, lead: dict, *, follow_up: bool) -> str | No
     return body
 
 
-def outreach(company: Company, mailer: Mailer | None) -> dict[str, int]:
+def outreach(company: Company, mailer: Mailer | None, *, email_only: bool = False) -> dict[str, int]:
     writer, sender = company.agent("writer"), company.agent("outreach")
     stats = {"sent": 0, "whatsapp_ready": 0, "held": 0, "skipped": 0}
     if writer is None or sender is None:
@@ -123,6 +123,8 @@ def outreach(company: Company, mailer: Mailer | None) -> dict[str, int]:
 
     queue = sorted(store.select("leads", status="qualified"), key=lambda l: -(l.get("priority") or 0))
     queue += _due_follow_ups(company)
+    if email_only:
+        queue = [lead for lead in queue if lead.get("email")]
 
     for lead in queue:
         if budget <= 0:
@@ -201,7 +203,9 @@ def _due_follow_ups(company: Company) -> list[dict]:
     for lead in company.store.select("leads", status="contacted"):
         thread = company.store.select("outreach_messages", lead_id=lead["id"])
         outs = [m for m in thread if m["direction"] == "out" and m["status"] == "sent"]
-        if any(m["direction"] == "in" for m in thread) or not outs or len(outs) > MAX_FOLLOW_UPS:
+        # رسالة لسه مستنية تتبعت: مانكتبش فوقها (ده اللي كان بيعمل عشرات المسودات لنفس المحل)
+        waiting = any(m["direction"] == "out" and m["status"] in ("draft", "held") for m in thread)
+        if waiting or any(m["direction"] == "in" for m in thread) or not outs or len(outs) > MAX_FOLLOW_UPS:
             continue
         last = max(_parse(m.get("sent_at") or m.get("created_at")) for m in outs)
         if last and last < cutoff:

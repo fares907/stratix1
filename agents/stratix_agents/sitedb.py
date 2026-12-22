@@ -143,6 +143,24 @@ def _date(ms) -> str:
         return "؟"
 
 
+_SOURCE = {"google": "جوجل", "search": "محركات بحث تانية", "facebook": "فيسبوك", "instagram": "إنستجرام", "tiktok": "تيك توك",
+           "whatsapp": "واتساب", "direct": "دخول مباشر", "internal": "من جوه الموقع", "other": "مواقع تانية"}
+
+
+def traffic_text(traffic: dict | None) -> str:
+    """زوار الموقع (العدّاد بيسجّل الإجمالي بس، من غير أي بيانات عن الزائر)."""
+    if not traffic:
+        return "عدد الزوار مش متاح دلوقتي."
+    now, week, before = traffic.get("today") or {}, traffic.get("last7") or {}, traffic.get("previous7") or {}
+    sources = "، ".join(f"{_SOURCE.get(k, k)} {v}" for k, v in (traffic.get("bySource") or {}).items())
+    mobile = (traffic.get("byDevice") or {}).get("mobile", 0)
+    return (
+        f"زوار النهارده {now.get('visitors', 0)} ({now.get('views', 0)} مشاهدة)، وآخر 7 أيام {week.get('visitors', 0)} زائر"
+        f" ({week.get('views', 0)} مشاهدة)، والأسبوع اللي قبله {before.get('visitors', 0)}."
+        + (f" من الموبايل {mobile}. جايين من: {sources}." if week.get("visitors") else " العدّاد لسه جديد أو مفيش زوار متسجلين.")
+    )
+
+
 def site_sections(data: dict) -> dict[str, str]:
     """بيحوّل بيانات الموقع لأقسام نصية (الأرقام زي ما هي)، قسم لكل صلاحية."""
     ledger = data.get("ledger") or {}
@@ -186,7 +204,7 @@ def site_sections(data: dict) -> dict[str, str]:
     )
     stats = (
         f"إحصائيات: حجوزات {book.get('total', 0)}، طلبات تواصل {contacts.get('total', 0)}. "
-        "الموقع مابيسجّلش عدد الزوار، فمعدل التحويل مش معروف."
+        + traffic_text(data.get("traffic"))
     )
     return {"finance": finance, "bookings": bookings, "contacts": contacts_text, "stats": stats}
 
