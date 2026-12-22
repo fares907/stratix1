@@ -9,6 +9,7 @@
   python -m stratix_agents sales     نفس inbox (للتشغيل اليدوي)
   python -m stratix_agents sitechange  أحمد ياخد أول تعديل مطلوب على الموقع ويجهّزه (sitechange.py)
   python -m stratix_agents sitechange-apply / sitechange-publish   اختباره وفتح الـ Pull Request
+  python -m stratix_agents places    يحدّث قاعدة أماكن الكشّاف (مرة في الشهر، محتاج pyarrow)
   python -m stratix_agents report    يعيد كتابة تقرير النهارده وملف الـ PDF
 
 كل خطوة مستقلة: لو واحدة وقعت، الباقي بيكمل، والخطأ بيتسجل في غرفة الاجتماعات.
@@ -25,7 +26,7 @@ from pathlib import Path
 import httpx
 
 from . import config as config_mod
-from . import devteam, meeting, notify, pdfreport, report, sales, scout, site, sitechange, sitedb, work
+from . import devteam, meeting, notify, pdfreport, report, places, sales, scout, site, sitechange, sitedb, work
 from .mailer import Mailer
 from .router import Halted
 from .runtime import Company, from_env, within_working_hours
@@ -318,7 +319,12 @@ def cmd_sitechange_publish(cfg: config_mod.Config) -> None:
                              os.environ.get("VERIFIED") == "success", os.environ.get("RUN_URL", "")))
 
 
+def cmd_places(cfg: config_mod.Config) -> None:
+    print(places.refresh(from_env()))
+
+
 COMMANDS = {
+    "places": cmd_places,
     "sitechange": cmd_sitechange, "sitechange-apply": cmd_sitechange_apply, "sitechange-publish": cmd_sitechange_publish,
     "check": cmd_check, "seed": cmd_seed, "models": cmd_models,
     "probe": cmd_probe, "morning": cmd_morning, "evening": cmd_evening, "inbox": cmd_inbox,

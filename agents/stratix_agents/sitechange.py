@@ -80,6 +80,9 @@ def validate(change: dict, root: Path = ROOT) -> dict[str, str]:
                 raise BadChange("find فاضي مسموح بس لإضافة CSS في آخر index.css")
             files[path] = text.rstrip("\n") + "\n\n" + replace.strip("\n") + "\n"
             continue
+        if find not in text:  # نفس النص بمسافات أو سطور مختلفة
+            loose = re.findall(r"\s*".join(map(re.escape, re.findall(r"\w+|[^\w\s]", find))), text) if len(find) < 1500 else []
+            find = loose[0] if len(loose) == 1 else find
         if text.count(find) != 1:
             raise BadChange(f"النص ده موجود {text.count(find)} مرة في {path}، ولازم مرة واحدة: {find[:80]!r}")
         files[path] = text.replace(find, replace, 1)
@@ -132,15 +135,25 @@ def draft(company: Company, request: str, root: Path = ROOT) -> dict:
         raise BadChange(str(where.get("impossible") or "الطلب محتاج ملفات برّا المسموح بيها")[:300])
     terms = [str(t) for t in where.get("search") or []][:8]
     source = "\n\n".join(f"=== {f}\n{excerpt((root / f).read_text(encoding='utf-8'), terms, WINDOW // len(files))}" for f in files)
+    if len(files) == 1 and len((root / files[0]).read_text(encoding="utf-8")) <= SMALL:
+        rule = ("اكتب الملف الجديد كله من أوله لآخره (imports و export default زي ما هم)، بأصغر تغيير يحقق الطلب بالظبط. لازم يبان كويس على الموبايل والكمبيوتر.\n"
+                "Tailwind و style متاحين. ماتستخدمش var أو مكتبة مش موجودة. ممنوع تغيّر أرقام أو لينكات أو إيميلات.\n"
+                '{"title": "عنوان قصير بالعربي", "summary": "اتغيّر إيه وليه في جملتين", "content": "الملف كله"}')
+        return _attempts(company, system, f"الطلب: {request}\n\n{source}\n\n{rule}", request, root, files[0])
     ask = (f"الطلب: {request}\n\n{source}\n\nاعمل أصغر تعديل يحقق الطلب بالظبط ويبان كويس على الموبايل والكمبيوتر، بالعربي والإنجليزي.\n"
            "كل تعديل: find نص منسوخ حرفيًا من فوق وموجود مرة واحدة بس، و replace البديل. لإضافة CSS جديد: file=client/src/index.css و find فاضي.\n"
-           f"لو الملف كله قدامك وأقل من {SMALL} حرف وأغلبه هيتغيّر: ابعت {{\"file\": \"...\", \"content\": \"الملف الجديد كله\"}} بدل find و replace.\n"
            "صفحات tsx بتستخدم Tailwind و style. ماتستخدمش var مش موجودة.\n"
            "ممنوع تغيّر أرقام أو لينكات أو إيميلات، أو تضيف مكتبات أو سكريبتات. لو غيّرت نص عربي غيّر مقابله الإنجليزي.\n"
            '{"title": "عنوان قصير بالعربي", "summary": "اتغيّر إيه وليه في جملتين", "edits": [{"file": "", "find": "", "replace": ""}]}')
+    return _attempts(company, system, ask, request, root)
+
+
+def _attempts(company: Company, system: str, ask: str, request: str, root: Path, whole: str | None = None) -> dict:
     problem, problems = "", []
     for _ in range(3):
         change = _ask(company, system, ask + (f"\n\nالمحاولة اللي فاتت اترفضت: {problem}" if problem else ""))
+        if whole and change:
+            change["edits"] = [{"file": whole, "content": change.get("content")}]
         try:
             validate(change, root)
             return {"title": str(change.get("title") or request)[:120], "summary": str(change.get("summary") or "")[:1500], "edits": change["edits"]}

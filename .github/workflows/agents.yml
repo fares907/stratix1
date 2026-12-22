@@ -28,13 +28,14 @@ on:
     - cron: "37 15 * * *"    # evening احتياطي — 5:37
     - cron: "37 16 * * *"    # evening احتياطي — 6:37
     - cron: "37 17 * * *"    # evening احتياطي — 7:37
+    - cron: "17 5 2 * *"     # places  — يوم 2 في الشهر، قاعدة أماكن الكشّاف
     - cron: "7 7-13/2 * * *" # inbox   — 9، 11، 1، 3
   workflow_dispatch:
     inputs:
       run:
         description: "أنهي تشغيل"
         type: choice
-        options: [morning, evening, inbox, sales, report, probe, sitechange]
+        options: [morning, evening, inbox, sales, report, probe, sitechange, places]
         default: morning
 
 permissions:
@@ -132,6 +133,7 @@ jobs:
           case "$SCHEDULE" in
             "7 6 * * *"|"37 6 * * *") RUN=morning ;;
             "37 14 * * *"|"37 15 * * *"|"37 16 * * *"|"37 17 * * *") RUN=evening ;;
+            "17 5 2 * *") RUN=places ;;
             "") RUN="${INPUT:-morning}" ;;
             *) RUN=inbox ;;
           esac
@@ -165,6 +167,8 @@ jobs:
           echo "no browser on this runner; the dashboard will build the PDF"
       - if: steps.pick.outputs.ready == 'true'
         run: python -m stratix_agents seed
+      - if: steps.pick.outputs.run == 'places'
+        run: pip install pyarrow==27.0.0
       - if: steps.pick.outputs.ready == 'true'
         run: python -m stratix_agents ${{ steps.pick.outputs.run }}
       # أحمد: أول تعديل مطلوب على الموقع (من رئيس مجلس الإدارة أو من الاجتماع) بيتجهّز هنا
