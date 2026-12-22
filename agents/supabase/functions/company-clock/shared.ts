@@ -59,10 +59,16 @@ export async function secret(name: string): Promise<string | null> {
   return value;
 }
 
-// «قرار»: الأقوى الأول (اجتماعات وقرارات). «روتين»: مابيلمسش الأقوى خالص، عشان الحد المجاني اليومي بتاعه يفضل للقرارات ولشات رئيس مجلس الإدارة.
+// «قرار»: الأقوى الأول (اجتماعات وقرارات). «روتين»: الأقوى آخر حل، ولحد ROUTINE_BIG_TOKENS في اليوم بس، عشان باقي الحد المجاني بتاعه يفضل للقرارات ولشات رئيس مجلس الإدارة.
 const BIG = "openai/gpt-oss-120b", QWEN = "qwen/qwen3.8-27b", SMALL = "openai/gpt-oss-20b";
-const CHAIN = { decide: [BIG, QWEN, SMALL], routine: [QWEN, SMALL] };
+const CHAIN = { decide: [BIG, QWEN, SMALL], routine: [QWEN, SMALL, BIG] };
+const ROUTINE_BIG_TOKENS = 80_000;
 export interface Turn { role: "user" | "assistant"; content: string }
+/** اللي الموديل الأقوى استهلكه في آخر 24 ساعة */
+async function bigTokens(db: SupabaseClient): Promise<number> {
+  const { data } = await db.from("llm_calls").select("prompt_tokens, completion_tokens").eq("model_id", BIG).eq("status", "ok").gte("created_at", hoursAgo(24)).limit(1000);
+  return data ? data.reduce((sum, c) => sum + (c.prompt_tokens ?? 0) + (c.completion_tokens ?? 0), 0) : Infinity;
+}
 export class ModelsBusy extends Error {}
 
 export async function llm(
@@ -75,6 +81,7 @@ export async function llm(
   const cooldown = { ...((row?.value ?? {}) as Record<string, number>) };
   for (const model of CHAIN[opts.tier ?? "routine"]) {
     if ((cooldown[model] ?? 0) > Date.now()) continue;
+    if (model === BIG && opts.tier !== "decide" && await bigTokens(db) >= ROUTINE_BIG_TOKENS) continue;
     const gpt = model.includes("gpt-oss");
     const started = Date.now();
     let status = "ok", text = "";
