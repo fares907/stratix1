@@ -170,8 +170,8 @@ importers:
   .:
     dependencies:
       '@fontsource-variable/alexandria':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.0
+        version: 6.0.0
       '@fontsource/ibm-plex-sans-arabic':
         specifier: ^5.3.1
         version: 5.3.1
@@ -652,8 +652,8 @@ packages:
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
 
-  '@fontsource-variable/alexandria@5.3.1':
-    resolution: {integrity: sha512-RTmjLP2IPu10/GocMUsbu85p1oe5xTQX4GqqdpUoL4WGQHhucchzhojDnXDyZV9oySec8nz8S/fGCx8wUwDnaA==}
+  '@fontsource-variable/alexandria@6.0.0':
+    resolution: {integrity: sha512-ia9cgHZf8+4ctHEaqLAs3ytu08iLZTXz7isPFKZP2+3cyYKCeaPCDUTSvKSnWA5mtylAdj7ziCNd/WjubPIvdg==}
 
   '@fontsource/ibm-plex-sans-arabic@5.3.1':
     resolution: {integrity: sha512-MGCFBnmbHH3AAsJCVVQE6MteuXGHhTub4RiRkgWog/Gqso7U1tGVQfH7Y6QgxKaF5am/b3i4g1wMvA/OpKuafw==}
@@ -2674,7 +2674,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.13': {}
 
-  '@fontsource-variable/alexandria@5.3.1': {}
+  '@fontsource-variable/alexandria@6.0.0': {}
 
   '@fontsource/ibm-plex-sans-arabic@5.3.1': {}
 
