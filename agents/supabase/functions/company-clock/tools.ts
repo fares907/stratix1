@@ -2,7 +2,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
 import { type Agent, type Json, ModelsBusy, clip, hoursAgo, line, llm, similar } from "./shared.ts";
 import {
-  CITIES, REQUIRED_HEADERS, auditHtml, badMessage, leadsFrom, lockPackages, mobile, overpassQuery, waitingBookings, type PageFinding,
+  CITIES, REQUIRED_HEADERS, auditHtml, badMessage, inMaintenance, leadsFrom, lockPackages, mobile, overpassQuery, waitingBookings, type PageFinding,
 } from "./logic.ts";
 import type { Waiting } from "./sitefacts.ts";
 import { CLASSES, badDesign, cleanDesign, designPage } from "./design.ts";
@@ -252,6 +252,7 @@ async function customers(ctx: Ctx): Promise<Outcome> {
 async function checkSite(ctx: Ctx): Promise<Outcome> {
   const pages: Json[] = [];
   const bad: string[] = [];
+  let closed = false;
   for (const [path, label] of [["/", "الرئيسية"], ["/en", "النسخة الإنجليزي"], ["/track", "تتبّع الطلب"], ["/pay", "الدفع"], ["/hq/", "لوحة الفريق"], ["/sitemap.xml", "خريطة الموقع"], ["/api/health", "قاعدة البيانات"]]) {
     let status = 0, ms = 0, ok = false;
     for (let i = 0; i < 2 && !ok; i++) {
@@ -260,6 +261,7 @@ async function checkSite(ctx: Ctx): Promise<Outcome> {
         const res = await get(SITE + path, {}, 8_000);
         const text = await res.text();
         ms = Date.now() - started; status = res.status;
+        if (inMaintenance(status, text)) { closed = true; break; }
         ok = path === "/api/health" ? text.includes('"ok":true') : res.ok && (path.endsWith(".xml") ? text.includes("<urlset") : text.includes("STRATIX"));
       } catch { ms = Date.now() - started; status = 0; }
     }
@@ -270,8 +272,14 @@ async function checkSite(ctx: Ctx): Promise<Outcome> {
   const avg = Math.round(pages.reduce((n, p) => n + Number(p.ms), 0) / pages.length);
   await ctx.db.from("site_checks").insert({ kind: "quick", ok: !bad.length, details: pages.map((p) => ({ owner: "uptime", severity: p.ok ? "ok" : "critical", text: `${p.path}: ${p.status} في ${p.ms} مللي ثانية` })) });
   const down = pages.filter((p) => !p.ok).map((p) => p.path);
-  const downKey = `down:${down.join(",")}`;
+  // زرار الصيانة بيتنسي مفتوح: تنبيه باسمه كل يوم لحد ما يتقفل، مش «عطل 503»
+  const downKey = closed ? `down:maintenance:${ctx.today}` : `down:${down.join(",")}`;
   await closeSolved(ctx, "down:", (key) => down.length > 0 && key === downKey);
+  if (closed) {
+    const isNew = await raiseNeed(ctx, "uptime", downKey, "الموقع مقفول على العملاء: وضع الصيانة مفتوح",
+      "ده مش عطل. الزوار شايفين صفحة «بنطوّر الموقع دلوقتي» ومحدش يقدر يحجز. لو خلصت، اقفل وضع الصيانة من لوحة الأدمن.", `${SITE}/admin`);
+    return { ok: true, changed: isNew, summary: "الموقع مقفول على العملاء لأن وضع الصيانة مفتوح من لوحة الأدمن. ده مش عطل، وبيتفتح من نفس الزرار.", evidence: { pages, maintenance: true } };
+  }
   if (down.length) await raiseNeed(ctx, "uptime", downKey, `فيه مشكلة في الموقع: ${bad.join("، ")}`);
   return bad.length
     ? { ok: true, changed: true, summary: `دخلت على ${pages.length} صفحات في الموقع ولقيت: ${bad.join("، ")}.`, evidence: { pages } }
@@ -317,7 +325,13 @@ async function checkSecurity(ctx: Ctx): Promise<Outcome> {
 
 async function auditPages(ctx: Ctx): Promise<Outcome> {
   const findings: PageFinding[] = [];
-  for (const path of ["/", "/en"]) findings.push(...auditHtml(await (await get(SITE + path)).text(), path));
+  for (const path of ["/", "/en"]) {
+    const res = await get(SITE + path);
+    const html = await res.text();
+    // صفحة الصيانة مالهاش وصف ولا صورة عن قصد: مراجعتها بتطلّع ملاحظات غلط
+    if (inMaintenance(res.status, html)) return { ok: true, changed: false, summary: "ماراجعتش الصفحات لأن الموقع مقفول بوضع الصيانة.", evidence: { maintenance: true } };
+    findings.push(...auditHtml(html, path));
+  }
   // محدش في الفريق بيلمس كود الموقع: الملاحظة بتوصل لصاحب الشركة وهو يقرر
   await closeSolved(ctx, "audit:", (key) => findings.some((f) => key === `audit:${f.key}`));
   let raised = false;

@@ -76,7 +76,9 @@ def check_uptime(report: Report, url: str, http: httpx.Client) -> None:
     try:
         r = http.get(url, follow_redirects=True)
         ms = int((time.monotonic() - started) * 1000)
-        if r.status_code >= 400:
+        if r.status_code == 503 and "بنطوّر الموقع دلوقتي" in r.text:  # زرار الصيانة (server/maintenance.ts)، مش عطل
+            report.add("uptime", "warn", "الموقع مغلق أمام العملاء لأن وضع الصيانة مُفعّل من لوحة الإدارة")
+        elif r.status_code >= 400:
             report.add("uptime", "critical", f"الموقع يُرجع خطأ (HTTP {r.status_code})")
         else:
             report.add("uptime", "warn" if ms > 3000 else "ok", f"الموقع يعمل بصورة طبيعية، وزمن تحميل الصفحة الرئيسية {ms} مللي ثانية")

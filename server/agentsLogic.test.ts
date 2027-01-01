@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { auditHtml, badMessage, currentWork, leadsFrom, lockPackages, mobile, waitingBookings } from "../agents/supabase/functions/company-clock/logic";
+import { auditHtml, badMessage, currentWork, inMaintenance, leadsFrom, lockPackages, mobile, waitingBookings } from "../agents/supabase/functions/company-clock/logic";
 import { factsByAgent, siteSections, waitingCustomers } from "../agents/supabase/functions/company-clock/sitefacts";
 import { badDesign, cleanDesign } from "../agents/supabase/functions/company-clock/design";
+import { MAINTENANCE_PAGE } from "./maintenance";
 
 // The agents' tools run on Supabase; their pure logic is tested here with the site.
 
@@ -30,6 +31,13 @@ it("keeps only businesses a website can help and we can reach, once each", () =>
   expect(leads.map(l => l.osm_id)).toEqual(["node/1", "way/5"]);
   expect(leads[1]).toMatchObject({ lat: 3, phone: "+201111234567", status: "qualified" });
   expect(leadsFrom("<html>busy</html>", "بنها")).toEqual([]);
+});
+
+// The site was closed to customers for 39 hours because the team reported "503" and not "the switch is on".
+it("tells the maintenance switch apart from a real outage", () => {
+  expect(inMaintenance(503, MAINTENANCE_PAGE)).toBe(true);
+  expect(inMaintenance(503, "<h1>Application failed to respond</h1>")).toBe(false);
+  expect(inMaintenance(200, "<title>STRATIX</title>")).toBe(false);
 });
 
 describe("message guard", () => {

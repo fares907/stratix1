@@ -98,6 +98,9 @@ export function currentWork<T extends { agent_id: string; action: string; change
 
 export interface PageFinding { key: string; severity: "warn" | "critical"; text: string }
 
+/** صفحة «بنطوّر الموقع دلوقتي»: الموقع مقفول بزرار الصيانة، مش واقع (النص من server/maintenance.ts) */
+export const inMaintenance = (status: number, html: string) => status === 503 && html.includes("بنطوّر الموقع دلوقتي");
+
 /** مراجعة صفحة زي ما جوجل ومعاينة اللينكات بيشوفوها (من الـ HTML نفسه) */
 export function auditHtml(html: string, path: string): PageFinding[] {
   const found: PageFinding[] = [];

@@ -264,6 +264,14 @@ def test_missing_security_headers_are_reported():
     assert sec.severity == "warn" and "HSTS" in sec.text
 
 
+def test_maintenance_switch_is_not_reported_as_an_outage():
+    page = httpx.Response(503, text="<title>STRATIX</title><h1>بنطوّر الموقع دلوقتي</h1>")
+    rep = site.Report()
+    site.check_uptime(rep, "https://stratix.website", httpx.Client(transport=httpx.MockTransport(lambda request: page)))
+    up = [f for f in rep.findings if f.owner == "uptime"][0]
+    assert up.severity == "warn" and "وضع الصيانة" in up.text
+
+
 # ── التقرير ────────────────────────────────────────────────
 def test_daily_report_uses_real_numbers():
     company = make_company(ScriptedLLM([("التقرير اليومي الرسمي", say(
